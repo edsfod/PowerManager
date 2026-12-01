@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Diagnostics;
 using PowerManager.Core.Contracts;
 using PowerManager.Core.Logic;
 using PowerManager.Core.Models;
@@ -22,7 +22,7 @@ public sealed class AgentController : IDisposable
     private readonly bool _dryRun;
     private readonly RotatingUtcLogger _log;
     private readonly RotatingUtcLogger _errorLog;
-    private readonly ConcurrentQueue<PendingIpcItem> _ipcQueue = new();
+    private readonly LinkedList<PendingIpcItem> _ipcQueue = new();
     private readonly AutoResetEvent _ipcSignal = new(false);
     private readonly CancellationTokenSource _cts = new();
 
@@ -63,14 +63,29 @@ public sealed class AgentController : IDisposable
         _actions = new AgentSystemActions(_paths, _dryRun, _log, _errorLog);
         _scheduler = new AgentAlarmScheduler(_paths, _timer);
         _wakeSummary = new WakeSummaryCoordinator(_log, _errorLog, _actions.SendToastSafe, _cts.Token);
-        _pipeServer = new AgentNamedPipeServer(EnqueueIpcAsync, _pipeName);
+        _pipeServer = new AgentNamedPipeServer(EnqueueIpcAsync, _pipeName, message => _errorLog.TryWrite("WARN", message));
         _window.SystemEventReceived += OnSystemEvent;
     }
 
     public void Run()
     {
         ToastNotifierHelper.SetProcessAppUserModelId();
-        _log.Info($"Agent starting (dryRun={_dryRun}, dataDir=\"{_paths.DataDir}\", pipe=\"{_pipeName}\")");
+        _log.TryWrite("INFO", $"Agent starting (pid={Environment.ProcessId}, dryRun={_dryRun}, dataDir=\"{_paths.DataDir}\", pipe=\"{_pipeName}\")");
+        using (var process = Process.GetCurrentProcess())
+        {
+            try
+            {
+                if (process.PriorityClass != ProcessPriorityClass.AboveNormal)
+                {
+                    process.PriorityClass = ProcessPriorityClass.AboveNormal;
+                }
+                _log.TryWrite("INFO", $"Agent process priority: {process.PriorityClass}");
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                _errorLog.TryWrite("WARN", $"Could not set AboveNormal process priority: {ex.Message}");
+            }
+        }
 
         _actions.EnsureOriginalSnapshot();
         EvaluateModeExpiryIfNeeded(DateTimeOffset.UtcNow);
@@ -80,6 +95,7 @@ public sealed class AgentController : IDisposable
         RecomputeAndArmTimer(DateTimeOffset.UtcNow);
 
         _pipeServer.Start();
+        _log.TryWrite("INFO", $"Agent entering event loop (pid={Environment.ProcessId}).");
         _window.RunEventLoop(
             _timer,
             _ipcSignal.SafeWaitHandle.DangerousGetHandle(),
@@ -87,29 +103,68 @@ public sealed class AgentController : IDisposable
             DrainIpcQueue,
             _cts.Token);
 
-        _log.Info("Agent stopped cleanly.");
+        _log.TryWrite("INFO", $"Agent stopped cleanly (pid={Environment.ProcessId}).");
     }
 
-    private Task<AgentIpcResponse> EnqueueIpcAsync(AgentIpcRequest request)
+    private async Task<AgentIpcResponse> EnqueueIpcAsync(AgentIpcRequest request, CancellationToken peer)
     {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, peer);
+        var cancellation = lifetime.Token;
+        cancellation.ThrowIfCancellationRequested();
+
+        long start = Stopwatch.GetTimestamp();
         var tcs = new TaskCompletionSource<AgentIpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ipcQueue.Enqueue(new PendingIpcItem(request, tcs));
+        LinkedListNode<PendingIpcItem> node;
+        lock (_ipcQueue)
+        {
+            node = _ipcQueue.AddLast(new PendingIpcItem(request, tcs));
+        }
+
+        using var registration = cancellation.Register(() =>
+        {
+            lock (_ipcQueue)
+            {
+                if (node.List is null) return;
+                _ipcQueue.Remove(node);
+                tcs.TrySetCanceled(cancellation);
+            }
+        });
+
         _ipcSignal.Set();
-        return tcs.Task;
+        var result = await tcs.Task.ConfigureAwait(false);
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        if (elapsed >= TimeSpan.FromSeconds(2))
+        {
+            _errorLog.TryWrite("WARN", $"IPC {request.Command} took {elapsed.TotalMilliseconds:F0} ms (pid={Environment.ProcessId}).");
+        }
+        return result;
     }
 
     private void DrainIpcQueue()
     {
-        while (_ipcQueue.TryDequeue(out var item))
+        while (true)
         {
+            PendingIpcItem item;
+            lock (_ipcQueue)
+            {
+                if (_ipcQueue.First is not { } first) return;
+                item = first.Value;
+                _ipcQueue.RemoveFirst();
+            }
+
             try
             {
                 var response = HandleIpcOnMainThread(item.Request);
                 item.Completion.TrySetResult(response);
+                if (item.Request.Command == AgentIpcCommand.RestoreOriginal && response.Ok)
+                {
+                    _cts.Cancel();
+                    return;
+                }
             }
             catch (Exception ex)
             {
-                _errorLog.Error(ex.ToString());
+                _errorLog.TryWrite("ERROR", $"IPC {item.Request.Command}: {ex}");
                 item.Completion.TrySetResult(new AgentIpcResponse(false, ex.Message));
             }
         }
@@ -133,7 +188,6 @@ public sealed class AgentController : IDisposable
 
             case AgentIpcCommand.RestoreOriginal:
                 _actions.RestoreOriginalSettings();
-                _cts.Cancel();
                 return new AgentIpcResponse(true, "已恢复 Windows 原始电源设置并准备退出常驻。", _modeState, false, _paths.DataDir);
 
             default:
@@ -207,6 +261,10 @@ public sealed class AgentController : IDisposable
                 case PowerSystemEventKind.SessionUnlocked:
                     _wakeSummary.OnSessionUnlocked();
                     break;
+                case PowerSystemEventKind.SessionEnding:
+                    _log.TryWrite("INFO", $"Windows session ending (pid={Environment.ProcessId}, flags=0x{ev.Value:x}); exiting event loop.");
+                    _cts.Cancel();
+                    return;
             }
 
             RecomputeAndArmTimer(nowUtc);

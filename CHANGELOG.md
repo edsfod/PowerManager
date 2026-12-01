@@ -4,6 +4,22 @@
 
 ---
 
+## v2.4.0 — 2026-12-02（高负载常驻稳定性与诊断日志、UI 全高零滚动条重构与测试文档）
+- **高负载常驻可用性（`NFR-05`）**：
+  - [install.ps1](install.ps1) 为 `PowerManager-Agent` 与 `Battery-ChargeLimit` 计划任务显式设置 `<Priority>3</Priority>`（`AboveNormal`，取代默认 `BelowNormal`），`AgentController` 启动时校验并记录 `AboveNormal` 进程优先级，避免 CPU 满载跑实验时被普通优先级任务饿死。
+  - `AgentSystemActions.TriggerEcTask` 改为后台异步触发，[ScheduledTaskTrigger.cs](src/PowerManager.Platform/Ipc/ScheduledTaskTrigger.cs) 异步等待并在 5 秒超时后终止卡住的 `schtasks.exe` 子进程，彻底消除主消息循环阻塞。
+  - [AgentNamedPipe.cs](src/PowerManager.Platform/Ipc/AgentNamedPipe.cs) 升级为 4 路并发监听与读写 5 秒超时，客户端分离连接超时与响应超时（抛出 `AgentResponseTimeoutException`），对端中途断开时自动取消排队请求；[AgentMessageWindow.cs](src/PowerManager.Platform/Win32/AgentMessageWindow.cs) 限制单批消息上限（32 条）防饥饿，并监听 `WM_QUERYENDSESSION`/`WM_ENDSESSION` 记录系统关机退出。
+  - [UiBackendService.cs](src/PowerManager.UI/UiBackendService.cs) 区分 `未连接常驻` 与 `常驻响应超时`（`agent_busy`），模式切换首次连接超时时自动拉起计划任务并在 `Ping` 成功后重试一次。
+- **故障可诊断日志与持久化加固（`NFR-06`）**：
+  - `PowerManager.Agent/Program.cs` 注册全局 `UnhandledException` 与 `UnobservedTaskException` 兜底写入 `agent/error.log`；`agent.log` 记录启动/退出 PID、进程优先级与关机信号；`agent/error.log` 记录慢 IPC（≥ 2s）、管道超时/异常与 EC 触发失败。
+  - 新增 `ui/error.log`（`AppPaths.UiErrorLogPath`），记录界面连接失败、响应超时、连接恢复与切换通信错误；`RotatingUtcLogger` 增加 `TryWrite` 隔离磁盘 IO 异常；`AtomicFileStore` 为原子重命名增加退避重试，修复并发读取撞锁与残留 `.tmp` 文件问题。
+- **UI 双向自适应、全高撑满与零滚动条重构（`NFR-04`）**：
+  - 保留首次默认紧凑单栏（`720px`）与点击“规则与电源模式”平滑宽度展开/收起动画（`720px ↔ 960px`）；修复 `960px` 展开态折叠按钮消失的死锁（仅最大化态隐藏折叠按钮），并恢复手动拉宽至 `>= 880px` 自动展开规则面板与 4 列遥测/同行冲高同步联动。
+  - 移除 `ResizeObserver` / `set_content_height`（消除切草稿态导致窗口外框跳动，RPC 契约精简为 9 项）；采用 `clamp()` 双向有界缩放 + `<main height: 100%>` + `.battery-card { flex: 1 }` 纵向撑满窗口，配合 `MinimumSize = 600×680` 实现任意拖拽宽高与最大化下彻底零滚动条、无截断、无上下黑边。
+- **文档体系与测试门禁完善**：
+  - 在 [docs/requirements.md](docs/requirements.md) 正式确立 `NFR-04` 零滚动条/双向自适应硬约束并新增 `NFR-05`、`NFR-06`（23/23 双向追踪通过）；明确 [docs/ui-design.md](docs/ui-design.md) 仅承载 UI 内部实现设计；新增 [docs/testing.md](docs/testing.md) 沉淀测试分层、自动化门禁与实机/高负载验收清单。
+  - [AgentNamedPipeIntegrationTests.cs](tests/PowerManager.Tests/AgentNamedPipeIntegrationTests.cs) 新增响应超时取消与慢客户端隔离测试（单元测试增至 95 项）；[verify_ui_layout.py](scripts/verify_ui_layout.py) 升级为 11 项全高贴底、零滚动条、点击展开/收起与拉宽自动展开校验。
+
 ## v2.1.2 — 2026-11-25（边界缺陷修复、UI 交互与语义分组优化、单文档树收敛）
 - **核心与交互缺陷修复**：
   - 修复前端进入保持运行草稿时 `0`（直到手动改回）被 `||` 误判回退为 `12` 小时的问题，以及 `set_mode` 失败时仍清空草稿、选中“直到手动改回”后直接点滑条原值不触发切换的边界问题。

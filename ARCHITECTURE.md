@@ -19,6 +19,7 @@ PowerManager.BatteryCharge ──────► PowerManager.Platform          
 2. **权限边界**：`Agent`、`UI`、`pmctl` 均以普通用户权限运行，不弹 UAC；写 EC 与读温度传感器统一由 S4U 提权任务 `Battery-ChargeLimit`（`PowerManager.BatteryCharge.exe`）执行（[ADR-0006](docs/adr/0006-csharp-architecture-ipc-and-data-dir.md)）。
 3. **事件驱动与纯函数**：`Agent` 严禁引入周期轮询，所有定时由单一不唤醒的 Waitable Timer 驱动（[ADR-0004](docs/adr/0004-event-driven-migration.md)）；核心决策逻辑留在 `PowerManager.Core/Logic/` 保持无 IO 副作用，可独立单测。
 4. **策略红线**：日常 `75–80%` 充电上限仅定义在 `PowerPolicy.cs`，不提供永久 100% 开关，不做自适应充电（[ADR-0003](docs/adr/0003-rejection-of-adaptive-charge.md)）。
+5. **高负载可用与非阻塞**：计划任务与 `Agent` 均运行在 `AboveNormal`（`<Priority>3</Priority>`）；`Agent` 主消息循环严禁同步等待外部子进程（如 `schtasks.exe`），Named Pipe 保持 4 路并发监听与连接/响应分离超时，所有异常与通信失败落盘可查（`NFR-05`、`NFR-06`）。
 
 ---
 
@@ -31,9 +32,9 @@ PowerManager.BatteryCharge ──────► PowerManager.Platform          
 | `src/PowerManager.Hardware.MateBook/` | MateBook 14 2024 专用 WMI/EC 硬件适配器 | `MateBookWmiCodec.cs`（指令帧编解码）<br>`MateBookChargeHardwareAdapter.cs`（WMI/COM 调用） | `MateBookWmiCodecTests.cs`<br>实机校验：`scripts/verify_wmi_readonly.py` |
 | `src/PowerManager.Agent/` | 常驻调度宿主（`WinExe`，普通用户） | `Program.cs`（启动与参数）<br>`AgentController.cs`（事件循环、IPC 队列与状态流转编排）<br>`AgentSystemActions.cs`（电源方案/模式、快照、EC 触发、休眠与 Toast 副作用）<br>`AgentAlarmScheduler.cs`（闹钟汇总与 WaitableTimer 驱动）<br>`WakeSummaryCoordinator.cs`（离开记录、15s 延迟查询与锁屏暂存补发） | 依赖 `Core` 单测 + `AgentNamedPipeIntegrationTests.cs` |
 | `src/PowerManager.BatteryCharge/` | 提权硬件控制任务（`Exe`，S4U 管理员） | `Program.cs`（消费 `requests/`、读/写 EC 阈值、落盘 `state.json` 与日志） | `ChargeDecisionEngineTests.cs` + `MateBookWmiCodecTests.cs` |
-| `src/PowerManager.UI/` | WebView2 桌面交互界面（`WinExe`，普通用户） | `MainForm.cs`（WinForms + WebView2 窗口宿主）<br>`WebRpcBridge.cs`（JSON-RPC 10 项桥接路由）<br>`WindowWidthAnimator.cs`（DPI 尺寸与展开动画）<br>`EmbeddedWebAssets.cs`（内嵌静态资源拼装与 DWM 主题）<br>`UiBackendService.cs`、`UiStateFormatter.cs`、`UiModels.cs`<br>`web/`：`index.html`、`styles.css`、`mock.js`、`app.js` | 支持浏览器直接打开 `web/index.html` 离线预览，或 `PowerManager.UI.exe --smoke-test` |
+| `src/PowerManager.UI/` | WebView2 桌面交互界面（`WinExe`，普通用户） | `MainForm.cs`（WinForms + WebView2 窗口宿主）<br>`WebRpcBridge.cs`（JSON-RPC 9 项桥接路由）<br>`WindowWidthAnimator.cs`（DPI 尺寸、最小防拥挤尺寸与展开动画）<br>`EmbeddedWebAssets.cs`（内嵌静态资源拼装与 DWM 主题）<br>`UiBackendService.cs`、`UiStateFormatter.cs`、`UiModels.cs`<br>`web/`：`index.html`、`styles.css`、`mock.js`、`app.js` | 支持浏览器直接打开 `web/index.html` 离线预览、`scripts/verify_ui_layout.py` 或 `PowerManager.UI.exe --smoke-test` |
 | `src/PowerManager.Cli/` | 终端薄命令行入口（`pmctl.exe`） | `Program.cs`（`status` / `mode` / `boost` / `restore-original`） | — |
-| 部署与校验脚本 | 统一发布、计划任务注册与边界验证 | `scripts/publish.ps1`、`install.ps1`<br>`scripts/verify_doc_traceability.py`、`verify_power_boundaries.py`、`verify_wmi_readonly.py` | `dotnet test PowerManager.sln` |
+| 部署与校验脚本 | 统一发布、计划任务注册与边界验证 | `scripts/publish.ps1`、`install.ps1`<br>`scripts/verify_doc_traceability.py`、`verify_ui_layout.py`、`verify_power_boundaries.py`、`verify_wmi_readonly.py` | `dotnet test PowerManager.sln` |
 
 ---
 
@@ -54,9 +55,9 @@ PowerManager.BatteryCharge ──────► PowerManager.Platform          
 
 | 我要改什么 | 只需先看哪节文档 | 重点关注源码 | 改完必跑校验 |
 |---|---|---|---|
-| **桌面 UI / 前端样式 / 桥接方法** | [docs/ui-design.md](docs/ui-design.md)、[docs/design.md](docs/design.md) §四 | `src/PowerManager.UI/`、`Core/Contracts/IpcContracts.cs` | `python scripts/verify_ui_layout.py` + 目视截图 + `dotnet build PowerManager.sln` |
+| **桌面 UI / 前端样式 / 桥接方法** | [docs/requirements.md](docs/requirements.md)（`NFR-02`–`NFR-04`）、[docs/ui-design.md](docs/ui-design.md)、[docs/design.md](docs/design.md) §四 | `src/PowerManager.UI/`、`Core/Contracts/IpcContracts.cs` | `python scripts/verify_ui_layout.py` + 目视截图 + `dotnet build PowerManager.sln` |
 | **睡眠策略 / 合盖休眠兜底 / 醒来通知** | [docs/design.md](docs/design.md) §二、[docs/reference/windows-standby-and-toast.md](docs/reference/windows-standby-and-toast.md) | `Core/Policy/PowerPolicy.cs`、`Core/Logic/`、`Agent/AgentController.cs`、`Platform/Win32/` | `dotnet test PowerManager.sln`（涉及电源边界加跑 `verify_power_boundaries.py`） |
 | **充电阈值 / 临时冲高 / WMI 硬件适配** | [docs/design.md](docs/design.md) §三、[docs/reference/wmi-ec-interface.md](docs/reference/wmi-ec-interface.md)、[ADR-0003](docs/adr/0003-rejection-of-adaptive-charge.md) | `Core/Logic/ChargeDecisionEngine.cs`、`Hardware.MateBook/`、`BatteryCharge/Program.cs` | `dotnet test PowerManager.sln` + 实机只读 `verify_wmi_readonly.py` |
 | **跨进程 IPC / 状态文件 Schema / `pmctl`** | [docs/design.md](docs/design.md) §四–§五、[ADR-0006](docs/adr/0006-csharp-architecture-ipc-and-data-dir.md) | `Core/Contracts/`、`Core/Models/`、`Platform/Ipc/`、`Platform/Storage/`、`Cli/Program.cs` | `dotnet test PowerManager.sln`（重点关注 `AgentNamedPipeIntegrationTests` 与 `SchemaCompatibilityTests`） |
 | **构建打包 / 计划任务安装脚本** | [README.md](README.md)、[ADR-0005](docs/adr/0005-choose-csharp-framework-dependent.md)、[ADR-0006](docs/adr/0006-csharp-architecture-ipc-and-data-dir.md) | `scripts/publish.ps1`、`install.ps1`、`Directory.Build.props` | `scripts/publish.ps1` 发布核验 |
-| **需求增删 / 架构变更 / 文档调整** | [docs/requirements.md](docs/requirements.md)、[docs/conventions.md](docs/conventions.md) §五 | — | `python scripts/verify_doc_traceability.py` |
+| **需求增删 / 架构变更 / 文档调整** | [docs/requirements.md](docs/requirements.md)、[docs/conventions.md](docs/conventions.md) §五、[docs/testing.md](docs/testing.md) | — | `python scripts/verify_doc_traceability.py` |

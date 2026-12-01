@@ -20,6 +20,14 @@ public static class Program
         }
 
         var errorLog = new RotatingUtcLogger(paths.AgentErrorLogPath);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            errorLog.TryWrite("ERROR", $"Agent unhandled exception (pid={Environment.ProcessId}, terminating={e.IsTerminating}): {e.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            errorLog.TryWrite("ERROR", $"Agent unobserved task exception (pid={Environment.ProcessId}): {e.Exception}");
+            e.SetObserved();
+        };
+
         try
         {
             using var controller = new AgentController(paths, pipeName, dryRun);
@@ -28,7 +36,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            errorLog.Error(ex.ToString());
+            errorLog.TryWrite("ERROR", $"Agent fatal error (pid={Environment.ProcessId}): {ex}");
             return 1;
         }
     }

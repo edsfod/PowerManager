@@ -16,6 +16,12 @@ public sealed class RotatingUtcLogger(string logPath, long maxBytes = PowerPolic
     public void Warn(string message) => Write("WARN", message);
     public void Error(string message) => Write("ERROR", message);
 
+    public void TryWrite(string level, string message)
+    {
+        try { Write(level, message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     public void Write(string level, string message, DateTimeOffset? utcNow = null)
     {
         DateTimeOffset ts = (utcNow ?? DateTimeOffset.UtcNow).ToUniversalTime();

@@ -106,11 +106,16 @@ internal sealed class AgentSystemActions
         }
 
         AtomicFileStore.WriteEcRequestAtomic(_paths, new EcTaskRequest(EcTaskRequestKind.Trigger, reason, null, nowUtc));
-        var (started, err) = ScheduledTaskTrigger.TriggerTask(IpcConstants.BatteryChargeTaskName);
-        if (!started)
+        // 高负载下 schtasks.exe 可能耗时数秒，必须在后台线程异步触发，严禁阻塞主消息循环与 IPC
+        _ = Task.Run(async () =>
         {
-            _log.Warn($"Failed to trigger {IpcConstants.BatteryChargeTaskName}: {err}");
-        }
+            var (started, err) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.BatteryChargeTaskName)
+                .ConfigureAwait(false);
+            if (!started)
+            {
+                _errorLog.TryWrite("WARN", $"Failed to trigger {IpcConstants.BatteryChargeTaskName} ({reason}): {err}");
+            }
+        });
     }
 
     public bool TryHibernate()

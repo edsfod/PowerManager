@@ -61,7 +61,8 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 顶层代码地图、项目依赖不变量、跨进程主链路与按任务最小阅读清单（改代码前首选入口） |
 | [docs/requirements.md](docs/requirements.md) | 外部可验收的功能与非功能需求（`SLP-*` / `PWR-*` / `CHG-*` / `NTF-*` / `NFR-*`） |
 | [docs/design.md](docs/design.md) | 系统架构分层、模块契约、状态持久化与需求追踪矩阵 |
-| [docs/ui-design.md](docs/ui-design.md) | 交互界面布局、窗口尺寸策略、草稿状态机与布局验收门禁 |
+| [docs/ui-design.md](docs/ui-design.md) | 交互界面内部实现设计、窗口响应式与零滚动条机制、草稿状态机与布局验收 |
+| [docs/testing.md](docs/testing.md) | 测试分层、自动化门禁命令、实机与高负载验收清单及测试编写规范 |
 | [docs/conventions.md](docs/conventions.md) | 高内聚边界、去硬编码、接口验证与文档归类规范 |
 | [docs/adr/](docs/adr/) | 关键架构决策记录（单机型范围、休眠兜底、拒绝自适应充电、事件驱动迁移、C# 技术栈选型、多项目与 IPC/数据目录方案） |
 | [docs/reference/](docs/reference/) | 长期有效的硬件 WMI/EC 接口与 Windows 现代待机/Toast 机制参考 |

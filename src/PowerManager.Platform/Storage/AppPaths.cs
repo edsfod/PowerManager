@@ -22,6 +22,7 @@ public sealed class AppPaths
 
     public string UiDir => Path.Combine(DataDir, "ui");
     public string PrefsJsonPath => Path.Combine(UiDir, "prefs.json");
+    public string UiErrorLogPath => Path.Combine(UiDir, "error.log");
 
     public string RequestsDir => Path.Combine(DataDir, "requests");
 

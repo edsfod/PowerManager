@@ -36,10 +36,7 @@ if (hasWebViewHost) {
     if (msg.event === 'window_state') {
       const max = !!msg.maximized;
       document.documentElement.dataset.windowState = max ? 'maximized' : 'normal';
-      if (!max) {
-        lastReportedHeight = 0;
-        scheduleContentHeightSync();
-      }
+      syncExpandedByWidth();
       return;
     }
     if (msg.id != null && rpcPending.has(msg.id)) {
@@ -59,7 +56,6 @@ const api = {
   open_data_dir: () => callHost('open_data_dir'),
   start_agent: () => callHost('start_agent'),
   set_expanded: expanded => callHost('set_expanded', { expanded }),
-  set_content_height: height => callHost('set_content_height', { height }),
   close_window: () => callHost('close_window'),
   smoke_ready: () => callHost('smoke_ready'),
 };
@@ -181,8 +177,8 @@ function render(s) {
   // agent
   $('agent').classList.toggle('off', !s.agent);
   const drySuffix = s.dry_run ? ' (dry-run)' : '';
-  $('agent-text').textContent = (s.agent ? '常驻运行中' : '常驻没在运行') + drySuffix;
-  $('agent-start').classList.toggle('hidden', s.agent || s.dry_run);
+  $('agent-text').textContent = (s.agent ? '常驻运行中' : s.agent_busy ? '常驻响应超时' : '未连接常驻') + drySuffix;
+  $('agent-start').classList.toggle('hidden', s.agent || s.agent_busy || s.dry_run);
 
   // mode
   renderModeSection();
@@ -299,14 +295,17 @@ function setExpandedUI(on) {
 }
 $('rules-toggle').onclick = () => {
   const on = !$('mode-card').classList.contains('expanded');
-  animatingUntil = Date.now() + 280;
+  animatingUntil = Date.now() + 650;
   setExpandedUI(on);
   api.set_expanded(on).catch(() => {});
 };
 function syncExpandedByWidth() {
   if (Date.now() < animatingUntil) return;
-  const wide = window.innerWidth >= 880;
-  if (wide !== $('mode-card').classList.contains('expanded')) setExpandedUI(wide);
+  const max = document.documentElement.dataset.windowState === 'maximized';
+  const wide = max || window.innerWidth >= 880;
+  if (wide !== $('mode-card').classList.contains('expanded')) {
+    setExpandedUI(wide);
+  }
 }
 window.addEventListener('resize', syncExpandedByWidth);
 $('t-normal').onclick = () => {
@@ -420,29 +419,9 @@ window.addEventListener('keydown', e => {
 // 仅在窗口可见时本地重算剩余时间，零 IPC、零磁盘、零 EC 唤醒
 setInterval(updateLiveCountdowns, 30000);
 
-let lastReportedHeight = 0;
-let heightRaf = 0;
-function scheduleContentHeightSync() {
-  if (!hasWebViewHost || heightRaf || document.documentElement.dataset.windowState === 'maximized') return;
-  heightRaf = requestAnimationFrame(() => {
-    heightRaf = 0;
-    const main = document.querySelector('main');
-    if (!main) return;
-    const h = Math.ceil(main.getBoundingClientRect().height);
-    if (h > 0 && Math.abs(h - lastReportedHeight) >= 2) {
-      lastReportedHeight = h;
-      api.set_content_height(h).catch(() => {});
-    }
-  });
-}
-
 document.addEventListener('DOMContentLoaded', () => {
   if (mockHost) mockHost.initToolbar();
   syncExpandedByWidth();
-  const main = document.querySelector('main');
-  if (main && typeof ResizeObserver === 'function') {
-    new ResizeObserver(scheduleContentHeightSync).observe(main);
-  }
   refresh();
 });
 window.addEventListener('focus', refresh);

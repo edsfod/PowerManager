@@ -14,12 +14,15 @@ public sealed class UiBackendService
     private readonly AppPaths _paths;
     private readonly string _pipeName;
     private readonly bool _dryRun;
+    private readonly RotatingUtcLogger _errorLog;
+    private int _statusFailure;
 
     public UiBackendService(AppPaths paths, string pipeName, bool dryRun)
     {
         _paths = paths;
         _pipeName = pipeName;
         _dryRun = dryRun;
+        _errorLog = new RotatingUtcLogger(paths.UiErrorLogPath);
     }
 
     public static string TranslateRevertReason(string? text) => UiStateFormatter.TranslateRevertReason(text);
@@ -41,6 +44,7 @@ public sealed class UiBackendService
         var prefs = LoadPrefs();
 
         bool agentOnline = false;
+        bool agentBusy = false;
         bool forcedSleep = false;
         ModeState? modeState = null;
         try
@@ -48,18 +52,28 @@ public sealed class UiBackendService
             var resp = await AgentNamedPipeClient.SendAsync(
                 new AgentIpcRequest(AgentIpcCommand.GetStatus),
                 _pipeName,
-                timeoutMs: 800,
-                ct: ct).ConfigureAwait(false);
+                timeoutMs: 2000,
+                ct: ct,
+                responseTimeoutMs: 5000).ConfigureAwait(false);
             if (resp.Ok)
             {
                 agentOnline = true;
                 forcedSleep = resp.ForcedSleepActive;
                 modeState = resp.ModeState;
+                if (Interlocked.Exchange(ref _statusFailure, 0) != 0)
+                {
+                    _errorLog.TryWrite("INFO", $"GetStatus recovered (pipe={_pipeName}).");
+                }
+            }
+            else
+            {
+                LogStatusFailure(1, resp.Message ?? "Unknown error");
             }
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            agentOnline = false;
+            agentBusy = ex is AgentResponseTimeoutException;
+            LogStatusFailure(agentBusy ? 2 : 1, $"{ex.GetType().Name}: {ex.Message}");
         }
 
         modeState ??= ReadJsonSafe<ModeState>(_paths.ModeJsonPath) ?? ModeState.CreateNormal(nowUtc);
@@ -83,7 +97,8 @@ public sealed class UiBackendService
             PowerMode: powerModeView,
             Battery: UiStateFormatter.BuildBatteryView(acOnline, pct, state, nowUtc),
             Boost: UiStateFormatter.BuildBoostView(state?.Boost, nowUtc),
-            BoostPrefs: UiStateFormatter.BuildBoostPrefsView(prefs));
+            BoostPrefs: UiStateFormatter.BuildBoostPrefsView(prefs),
+            AgentBusy: agentBusy);
     }
 
     public async Task<UiActionResult> SetModeAsync(string mode, int? hours, CancellationToken ct = default)
@@ -100,21 +115,49 @@ public sealed class UiBackendService
             SavePrefs(LoadPrefs() with { Hours = resolvedHours });
         }
 
+        var req = isRun
+            ? new AgentIpcRequest(AgentIpcCommand.SetMode, AgentMode.KeepRunning, resolvedHours)
+            : new AgentIpcRequest(AgentIpcCommand.SetMode, AgentMode.Normal);
+
+        async Task<AgentIpcResponse> SendModeAsync() => await AgentNamedPipeClient.SendAsync(
+            req, _pipeName, timeoutMs: 2000, ct: ct, responseTimeoutMs: 10000).ConfigureAwait(false);
+
         try
         {
-            var req = isRun
-                ? new AgentIpcRequest(AgentIpcCommand.SetMode, AgentMode.KeepRunning, resolvedHours)
-                : new AgentIpcRequest(AgentIpcCommand.SetMode, AgentMode.Normal);
+            AgentIpcResponse resp;
+            try
+            {
+                resp = await SendModeAsync().ConfigureAwait(false);
+            }
+            catch (TimeoutException ex) when (ex is not AgentResponseTimeoutException && !_dryRun)
+            {
+                _errorLog.TryWrite("WARN", $"SetMode {req.Mode}: initial connection timed out; requesting Agent startup.");
+                var startup = await StartAgentAsync(ct).ConfigureAwait(false);
+                if (!startup.Ok)
+                {
+                    return startup;
+                }
+                resp = await SendModeAsync().ConfigureAwait(false);
+            }
 
-            var resp = await AgentNamedPipeClient.SendAsync(req, _pipeName, timeoutMs: 3000, ct: ct)
-                .ConfigureAwait(false);
             return resp.Ok
                 ? new UiActionResult(true)
                 : new UiActionResult(false, resp.Message ?? "切换模式失败。");
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new UiActionResult(false, "常驻程序没在运行：先点右上角“启动”。");
+            _errorLog.TryWrite("WARN", $"SetMode {req.Mode} (pipe={_pipeName}): {ex}");
+            return new UiActionResult(false, ex is TimeoutException and not AgentResponseTimeoutException
+                ? "无法连接常驻程序，请检查右上角状态或查看 ui\\error.log。"
+                : "切换请求未收到有效确认，请刷新并核对当前模式。");
+        }
+    }
+
+    private void LogStatusFailure(int failure, string message)
+    {
+        if (Interlocked.Exchange(ref _statusFailure, failure) != failure)
+        {
+            _errorLog.TryWrite("WARN", $"GetStatus (pipe={_pipeName}): {message}");
         }
     }
 
@@ -194,34 +237,48 @@ public sealed class UiBackendService
             return new UiActionResult(false, "[dry-run] 已跳过触发生产计划任务 PowerManager-Agent。");
         }
 
-        var (started, err) = ScheduledTaskTrigger.TriggerTask(IpcConstants.AgentTaskName);
+        var (started, err) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.AgentTaskName, ct)
+            .ConfigureAwait(false);
         if (!started)
         {
-            return new UiActionResult(false, $"没能启动常驻程序（{err ?? "未知错误"}）：请以管理员身份运行一次 install.ps1。");
+            _errorLog.TryWrite("WARN", $"StartAgent: scheduled task trigger failed: {err}");
         }
 
-        for (int i = 0; i < 30; i++)
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(started ? 10 : 3));
+        try
         {
-            await Task.Delay(100, ct).ConfigureAwait(false);
-            try
+            while (true)
             {
-                var ping = await AgentNamedPipeClient.SendAsync(
-                    new AgentIpcRequest(AgentIpcCommand.Ping),
-                    _pipeName,
-                    timeoutMs: 400,
-                    ct: ct).ConfigureAwait(false);
-                if (ping.Ok)
+                try
                 {
-                    return new UiActionResult(true);
+                    var ping = await AgentNamedPipeClient.SendAsync(
+                        new AgentIpcRequest(AgentIpcCommand.Ping),
+                        _pipeName,
+                        timeoutMs: 1000,
+                        ct: deadline.Token,
+                        responseTimeoutMs: 3000).ConfigureAwait(false);
+                    if (ping.Ok)
+                    {
+                        return new UiActionResult(true);
+                    }
                 }
-            }
-            catch
-            {
-                // 等待常驻启动完成
+                catch (Exception ex) when (ex is TimeoutException or IOException)
+                {
+                    // 等待常驻启动或处理完当前事件
+                }
+
+                await Task.Delay(150, deadline.Token).ConfigureAwait(false);
             }
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            _errorLog.TryWrite("WARN", $"StartAgent: no Ping response (pipe={_pipeName}, taskTriggered={started}).");
+        }
 
-        return new UiActionResult(false, "没能启动常驻程序：请以管理员身份运行一次 install.ps1。");
+        return new UiActionResult(false, started
+            ? "已请求启动，常驻尚未响应。可刷新状态或查看诊断日志。"
+            : $"没能启动常驻程序（{err ?? "未知错误"}）：请以管理员身份运行一次 install.ps1。");
     }
 
     private async Task<UiActionResult> SubmitEcTaskRequestAsync(
@@ -248,7 +305,8 @@ public sealed class UiBackendService
             return new UiActionResult(true, $"{dryRunPrefix}：{Path.GetFileName(reqPath)}");
         }
 
-        var (started, triggerErr) = ScheduledTaskTrigger.TriggerTask(IpcConstants.BatteryChargeTaskName);
+        var (started, triggerErr) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.BatteryChargeTaskName, ct)
+            .ConfigureAwait(false);
         if (!started)
         {
             return new UiActionResult(

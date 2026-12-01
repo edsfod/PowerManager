@@ -39,8 +39,7 @@ internal sealed class MainForm : Form
 
         _rpcBridge = new WebRpcBridge(
             backend,
-            onSetExpanded: _widthAnimator.AnimateTo,
-            onSetContentHeight: _widthAnimator.ApplyContentHeight,
+            onSetExpanded: expanded => BeginInvoke(() => _widthAnimator.AnimateTo(expanded)),
             onCloseWindow: () => BeginInvoke(Close),
             onSmokeReady: () =>
             {

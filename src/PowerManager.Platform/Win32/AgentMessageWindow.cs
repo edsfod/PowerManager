@@ -14,18 +14,21 @@ public enum PowerSystemEventKind
     AcDcChanged,        // 0 = AC, 1 = DC, 2 = UPS
     BatteryPercent,     // 0..100
     SessionLocked,
-    SessionUnlocked
+    SessionUnlocked,
+    SessionEnding
 }
 
 /// <summary>
-/// 隐藏顶级 Win32 窗口消息循环：监听合盖、屏幕、插拔电、电量每变 1% 与会话锁屏/解锁；
+/// 隐藏顶级 Win32 窗口消息循环：监听合盖、屏幕、插拔电、电量每变 1%、会话锁屏/解锁与系统关机；
 /// 遵循 docs/design.md §二.1，不监听 PBT_APMSUSPEND / PBT_APMRESUMEAUTOMATIC。
 /// </summary>
 public sealed class AgentMessageWindow : IDisposable
 {
+    private const uint WM_QUERYENDSESSION = 0x0011;
+    private const uint WM_QUIT = 0x0012;
+    private const uint WM_ENDSESSION = 0x0016;
     private const uint WM_POWERBROADCAST = 0x0218;
     private const uint WM_WTSSESSION_CHANGE = 0x02B1;
-    private const uint WM_QUIT = 0x0012;
 
     private const uint PBT_POWERSETTINGCHANGE = 0x8013;
     private const int WTS_SESSION_LOCK = 0x7;
@@ -35,8 +38,11 @@ public sealed class AgentMessageWindow : IDisposable
 
     private const uint QS_ALLINPUT = 0x04FF;
     private const uint WAIT_OBJECT_0 = 0x00000000;
+    private const uint WAIT_FAILED = 0xFFFFFFFF;
+    private const uint MWMO_INPUTAVAILABLE = 0x0004;
     private const uint INFINITE = 0xFFFFFFFF;
     private const uint PM_REMOVE = 0x0001;
+    private const int MessageBatchSize = 32;
 
     private static readonly Guid GuidLidSwitchStateChange = new("BA3E0F4D-B817-4094-A2D1-D56379E6A0F3");
     private static readonly Guid GuidConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
@@ -98,7 +104,8 @@ public sealed class AgentMessageWindow : IDisposable
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            while (PeekMessageW(out MSG msg, IntPtr.Zero, 0, 0, PM_REMOVE))
+            // 限制每轮最多处理 32 条窗口消息，防止电源广播洪峰饿死 IPC 唤醒句柄
+            for (int i = 0; i < MessageBatchSize && PeekMessageW(out MSG msg, IntPtr.Zero, 0, 0, PM_REMOVE); i++)
             {
                 if (msg.message == WM_QUIT)
                 {
@@ -109,7 +116,16 @@ public sealed class AgentMessageWindow : IDisposable
                 DispatchMessageW(ref msg);
             }
 
-            uint result = MsgWaitForMultipleObjectsEx((uint)handles.Length, handles, INFINITE, QS_ALLINPUT, 0);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            uint result = MsgWaitForMultipleObjectsEx((uint)handles.Length, handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (result == WAIT_FAILED)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Agent message wait failed");
+            }
             if (result == WAIT_OBJECT_0)
             {
                 onTimerFired();
@@ -167,6 +183,16 @@ public sealed class AgentMessageWindow : IDisposable
             {
                 SystemEventReceived?.Invoke(new PowerSystemEvent(PowerSystemEventKind.SessionUnlocked, 0));
             }
+        }
+        else if (msg == WM_QUERYENDSESSION)
+        {
+            // SLP-09：不拦截系统关机/注销
+            return new IntPtr(1);
+        }
+        else if (msg == WM_ENDSESSION && wParam != IntPtr.Zero)
+        {
+            SystemEventReceived?.Invoke(new PowerSystemEvent(PowerSystemEventKind.SessionEnding, (int)lParam));
+            return IntPtr.Zero;
         }
 
         return DefWindowProcW(hwnd, msg, wParam, lParam);

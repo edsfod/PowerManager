@@ -229,6 +229,7 @@ $bcXml = @"
     <Principal id="Author"><UserId>$escapedUser</UserId><LogonType>S4U</LogonType><RunLevel>HighestAvailable</RunLevel></Principal>
   </Principals>
   <Settings>
+    <Priority>3</Priority>
     <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>
     <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
 $commonSettings
@@ -255,6 +256,7 @@ $agentXml = @"
     <Principal id="Author"><UserId>$escapedUser</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
   </Principals>
   <Settings>
+    <Priority>3</Priority>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <RestartOnFailure><Interval>PT1M</Interval><Count>5</Count></RestartOnFailure>

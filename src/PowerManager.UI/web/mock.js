@@ -96,11 +96,27 @@ window.createPowerManagerMockHost = function createPowerManagerMockHost(onRefres
             runTile.click();
           }
         }
+        if (qs.get('clickToggle') === '1') {
+          const toggleBtn = document.getElementById('rules-toggle');
+          if (toggleBtn) toggleBtn.click();
+        }
         const root = document.documentElement;
         const main = document.querySelector('main');
+        const batteryCard = document.querySelector('.battery-card');
+        const toggle = document.getElementById('rules-toggle');
+        const rect = main ? main.getBoundingClientRect() : null;
+        const bRect = batteryCard ? batteryCard.getBoundingClientRect() : null;
         document.body.dataset.scrollHeight = String(root.scrollHeight);
         document.body.dataset.clientHeight = String(root.clientHeight);
-        document.body.dataset.mainHeight = String(main ? Math.ceil(main.getBoundingClientRect().height) : 0);
+        document.body.dataset.mainHeight = String(rect ? Math.ceil(rect.height) : 0);
+        document.body.dataset.mainScrollHeight = String(main ? main.scrollHeight : 0);
+        document.body.dataset.batteryBottom = String(bRect ? Math.round(bRect.bottom) : 0);
+        document.body.dataset.mainWidth = String(rect ? Math.ceil(rect.width) : 0);
+        document.body.dataset.clientWidth = String(root.clientWidth);
+        document.body.dataset.mainTop = String(rect ? Math.round(rect.top) : 0);
+        const modeCard = document.getElementById('mode-card');
+        document.body.dataset.toggleVisible = String(toggle ? getComputedStyle(toggle).display !== 'none' : false);
+        document.body.dataset.rulesExpanded = String(modeCard ? modeCard.classList.contains('expanded') : false);
       };
       setTimeout(reportMetrics, 250);
     }

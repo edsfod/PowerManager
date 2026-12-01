@@ -41,13 +41,30 @@ public static class AtomicFileStore
                 fs.Flush(flushToDisk: true);
             }
 
-            File.Move(tempPath, path, overwrite: true);
+            MoveWithRetry(tempPath, path);
         }
         finally
         {
             if (File.Exists(tempPath))
             {
                 try { File.Delete(tempPath); } catch { /* 清理失败忽略 */ }
+            }
+        }
+    }
+
+    private static void MoveWithRetry(string sourcePath, string destPath)
+    {
+        ReadOnlySpan<int> delaysMs = [50, 100, 200];
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < delaysMs.Length)
+            {
+                Thread.Sleep(delaysMs[attempt]);
             }
         }
     }

@@ -10,8 +10,8 @@
 
 | 运行实体 | 可执行文件与子系统 | 运行身份 | 生命周期与触发方式 | 核心职责 |
 |---|---|---|---|---|
-| **常驻调度（`agent`）** | `PowerManager.Agent.exe`（`WinExe`） | 普通用户（不提权） | 计划任务 `PowerManager-Agent` 登录时启动（无超时限制 `PT0S`、多实例 `IgnoreNew`、允许电池运行、失败每 1 分钟重启最多 5 次）；纯事件驱动阻塞等待 | 监听系统电源/合盖/屏幕/电量/锁屏通知；按模式修改超时与电源模式；维护单一 Waitable Timer；执行休眠兜底与醒来通知；提供 Named Pipe 控制接口；按需拉起 EC 任务（10 秒后读取温度结果） |
-| **硬件控制任务（`battery-charge`）** | `PowerManager.BatteryCharge.exe`（`Exe`） | 管理员（S4U 最高权限） | 计划任务 `Battery-ChargeLimit`（执行限时 `PT2M`、允许电池运行、多实例 `Queue`），在开机、登录、唤醒（`Power-Troubleshooter 1`）、插拔电（`Kernel-Power 105`）及被显式触发时运行一次即退出 | 消费 `<DataDir>/requests/` 请求；调用硬件适配器读写充电阈值与温度传感器；执行冲高与回落决策；写入 `state.json` 与历史记录 |
+| **常驻调度（`agent`）** | `PowerManager.Agent.exe`（`WinExe`） | 普通用户（不提权） | 计划任务 `PowerManager-Agent` 登录时启动（`<Priority>3</Priority>` 即 `AboveNormal`、无超时限制 `PT0S`、多实例 `IgnoreNew`、允许电池运行、失败每 1 分钟重启最多 5 次）；纯事件驱动阻塞等待 | 监听系统电源/合盖/屏幕/电量/锁屏/关机通知；按模式修改超时与电源模式；维护单一 Waitable Timer；执行休眠兜底与醒来通知；提供 4 路并发 Named Pipe 控制接口；后台异步拉起 EC 任务（10 秒后读取温度结果） |
+| **硬件控制任务（`battery-charge`）** | `PowerManager.BatteryCharge.exe`（`Exe`） | 管理员（S4U 最高权限） | 计划任务 `Battery-ChargeLimit`（`<Priority>3</Priority>` 即 `AboveNormal`、执行限时 `PT2M`、允许电池运行、多实例 `Queue`），在开机、登录、唤醒（`Power-Troubleshooter 1`）、插拔电（`Kernel-Power 105`）及被显式触发时运行一次即退出 | 消费 `<DataDir>/requests/` 请求；调用硬件适配器读写充电阈值与温度传感器；执行冲高与回落决策；写入 `state.json` 与历史记录 |
 | **交互界面（`ui`）** | `PowerManager.UI.exe`（`WinExe`） | 普通用户 | 由桌面/开始菜单快捷方式 `PowerManager.lnk` 按需启动（WebView2 渲染前端） | 展示当前模式、充电阈值与温度状态；通过 Named Pipe 向 `agent` 切换模式，通过请求文件触发 `Battery-ChargeLimit` 发起临时冲高 |
 | **命令行工具（`pmctl`）** | `pmctl.exe`（`Exe`） | 普通用户（直写 EC 时可提权） | 终端按需手动执行 | 薄控制台入口，统一承接 `status`、`restore-original`、`boost` 等终端查看与控制命令，避免 `WinExe` 后台进程在终端输出错位 |
 
@@ -26,7 +26,8 @@
 - **合盖 / 开盖**、**显示器开 / 关**：判断离开与回来；结合 `QueryDisplayConfig` 枚举是否存在内置屏以外的活动显示器（[windows-standby-and-toast.md](reference/windows-standby-and-toast.md)）。
 - **插电 / 拔电**、**电量每变 1%**：触发电源模式切换（`PWR-01`、`PWR-02`）；每逢 5% 倍数时唤醒 EC 任务记录历史（`CHG-03`）；插拔电及目标电量达成时驱动冲高计时与通勤温度检查启停。
 - **冻结 / 唤醒检测**：现代待机（S0ix）下桌面窗口不依赖传统 S3 的挂起/恢复广播，而是通过 Waitable Timer 触发时间晚于目标墙上时间 **> 30 秒**来判定进程刚经历冻结/睡眠（`frozen`），唤醒后按墙上时间重算剩余闹钟并检查是否属于合盖状态下意外唤醒。
-- **会话锁屏 / 解锁（`WTSRegisterSessionNotification`）**：用于在解锁后再弹出醒来 Toast 通知。
+- **会话锁屏 / 解锁（`WTSRegisterSessionNotification`）与系统关机（`WM_QUERYENDSESSION` / `WM_ENDSESSION`）**：用于在解锁后再弹出醒来 Toast 通知，并在系统关机/注销时记录正常退出日志。
+- **高负载防饿死与主循环去阻塞（`NFR-05`、`NFR-06`）**：计划任务以 `<Priority>3</Priority>`（`AboveNormal`）启动且进程启动后再次校验 `AboveNormal`；Win32 消息循环单批最多处理 32 条消息防止电源广播洪峰饿死 IPC；`TriggerEcTask` 在后台线程异步执行 `schtasks.exe`（5 秒超时后终止子进程），绝不阻塞主消息循环；`Program.cs` 注册 `AppDomain.UnhandledException` 与 `TaskScheduler.UnobservedTaskException` 兜底落盘。
 - **UI 切换请求**：接收界面发起的模式切换请求并应用新模式（`SLP-01`、`SLP-02`）；“保持运行”到期自动切回普通模式时同步弹出 Toast 通知提示。
 
 所有定时任务（普通合盖 1 分钟、保持运行到期、冲高保持满、冲高最长兜底、拔电 10 分钟回落、通勤每 3 分钟查温度、主动睡眠每 1 分钟检查与 2 分钟休眠兜底）统一由**单一不唤醒电脑的 Waitable Timer** 驱动，设至最早到期时刻，系统冻结醒来后按墙上时间重算；若定时器触发晚于目标墙上时间 > 30 秒，即判定系统刚经历冻结/睡眠。
@@ -69,10 +70,10 @@
 本节定义 `ui` 与 `pmctl` 的**进程边界与跨进程通信契约**；前端信息架构、窗口尺寸策略、草稿状态机与布局验收门禁见 [ui-design.md](ui-design.md)：
 
 - **界面宿主与标识**：`PowerManager.UI.exe` 通过 `Microsoft.Web.WebView2` 加载内嵌静态前端（用户数据目录隔离于 `<DataDir>/ui/webview2/`）；启动时设置 `AppUserModelID = "PowerManager"` 并以按管道名隔离的单实例 `Mutex`（`Local\PowerManager.UI.<pipeName>`）防止重复多开（重复启动激活已有窗口）；支持 `--debug`、`--data-dir`、`--pipe-name`、`--dry-run` 与 `--smoke-test` 参数。
-- **前端桥接契约**：宿主与前端通过 WebView2 JSON-RPC 通信（前端 `{ id, method, params }` ↔ 宿主 `{ id, result, error }`），宿主在窗口激活与窗口态变化时分别推送 `{ event: "focus" }` 与 `{ event: "window_state", maximized }`。桥接方法共 10 项：`get_state`（返回 `UiStateView`）、`set_mode`（`mode`, `hours`）、`boost`（`target`, `hold`, `maxh`）、`refresh_ec`、`open_data_dir`、`start_agent`、`set_expanded`（`expanded`）、`set_content_height`（`height`）、`close_window`、`smoke_ready`（其余操作返回 `UiActionResult { ok, msg? }`）。
+- **前端桥接契约**：宿主与前端通过 WebView2 JSON-RPC 通信（前端 `{ id, method, params }` ↔ 宿主 `{ id, result, error }`），宿主在窗口激活与窗口态变化时分别推送 `{ event: "focus" }` 与 `{ event: "window_state", maximized }`。桥接方法共 9 项：`get_state`（返回 `UiStateView`，含 `agent` 与 `agent_busy`）、`set_mode`（`mode`, `hours`）、`boost`（`target`, `hold`, `maxh`）、`refresh_ec`、`open_data_dir`、`start_agent`、`set_expanded`（`expanded`）、`close_window`、`smoke_ready`（其余操作返回 `UiActionResult { ok, msg? }`）。
 - **状态读取**：界面与 `pmctl` 只读展示 `<DataDir>/agent/mode.json`、`<DataDir>/battery-charge/state.json`，以及非提权的当前电源模式（`powrprof`）与标准 `BatteryStatus`；界面用户偏好保存于 `<DataDir>/ui/prefs.json`。
 - **跨进程通信（IPC）契约（[ADR-0006](adr/0006-csharp-architecture-ipc-and-data-dir.md)）**：界面与 `pmctl` 以普通权限运行，不直接修改系统设置，也不弹出 UAC 确认框：
-  - **`ui / pmctl ↔ agent`（同步 Named Pipe）**：`agent` 监听仅限当前用户 SID 访问的 Named Pipe（`\\.\pipe\PowerManager.Agent`），接收 JSON 命令（切换普通/保持运行模式、查询实时状态含主动睡眠状态、执行 `--restore-original` 停用恢复），投递至主消息循环执行后同步返回结构化 JSON 回执（成功/失败原因）。
+  - **`ui / pmctl ↔ agent`（并发 Named Pipe）**：`agent` 并行启动 4 个监听实例（仅限当前用户 SID 访问，管道名 `\\.\pipe\PowerManager.Agent`），读写各设 5 秒超时；客户端区分连接超时与响应超时（响应超时抛出 `AgentResponseTimeoutException`），投递至主消息循环串行执行后返回结构化 JSON 回执。`ui` 切换模式时若首次连接超时（命令未发出），自动触发 `PowerManager-Agent` 并在 `Ping` 成功后重试一次。
   - **`agent / ui / pmctl → Battery-ChargeLimit`（原子请求文件 + 计划任务队列）**：调用方在 `<DataDir>/requests/` 目录先写临时文件再原子重命名为 `<utc-ticks>-<guid>.json`（携带按需刷新触发原因如 `ui-refresh`，或临时冲高参数：目标 `85%–100%`、保持 `15–180` 分钟、最长 `1–12` 小时），随后触发计划任务 `Battery-ChargeLimit`（由 `MultipleInstances=Queue` 保证串行执行）。提权任务消费请求时强制校验数值白名单边界并拒绝符号链接/重解析点，消费完毕即删除请求文件。
 
 ---
@@ -85,11 +86,12 @@
 |---|---|---|
 | `agent/original.json` | 持久 | 首次改动电源设置前保存的 Windows 原始超时与动作快照（Schema 与 v1 兼容，支持切换时只读导入），供 `pmctl restore-original` 一键恢复并停用 |
 | `agent/mode.json` | 持久 | 当前模式（普通 / 保持运行）与保持运行到期时间戳 |
-| `agent/agent.log` / `error.log` | 日志 | 常驻事件流水（含醒来通知内容，UTC，超 1 MB 轮换）与异常堆栈 |
-| `battery-charge/state.json` | 缓存 | 最新 EC 读数、冲高目标与保持计时状态 |
+| `agent/agent.log` / `error.log` | 日志 | 常驻启停（含 PID、优先级、关机信号）与电源事件流水（UTC，超 1 MB 轮换）；`error.log` 记录慢 IPC（≥ 2s）、管道超时/异常、EC 触发失败与未捕获异常堆栈 |
+| `battery-charge/state.json` | 缓存 | 最新 EC 读数、冲高目标与保持计时状态（原子替换失败时短暂退避重试，防并发读取撞锁） |
 | `battery-charge/ec.log` / `history.log` / `error.log` | 日志 | EC 阈值改写记录、每次运行的电量/功率/温度快照（UTC，`CHG-03`；`history.log` 超 1 MB 轮换 `.1`）与异常堆栈 |
 | `requests/*.json` | 瞬态 | 普通权限进程投递给 `Battery-ChargeLimit` 的原子 JSON 触发/冲高请求文件，消费后删除 |
 | `ui/prefs.json` | 持久 | 界面用户偏好（保持运行时长、冲高默认参数、规则面板展开状态） |
+| `ui/error.log` | 日志 | 界面连接常驻失败、响应超时、连接恢复、启动与切换通信错误（UTC，超 1 MB 轮换） |
 | `ui/webview2/` | 缓存 | WebView2 运行时用户数据目录（与可执行目录隔离） |
 
 ---
@@ -128,4 +130,6 @@
 | `NFR-01` | 常驻阻塞等待 Win32 事件 + 单一 Waitable Timer；EC 任务去定时化 | `agent` / `battery-charge` | 计划任务触发器检查 |
 | `NFR-02` | `ui` 整合模式切换与冲高控制，桌面与开始菜单统一 `PowerManager.lnk` | `ui` / `install.ps1` | 快捷方式与界面操作核验 |
 | `NFR-03` | 前端草稿编辑状态机（`runDraft` / `pick`）显式确认提交，未确认取消或关窗零 IPC | `ui` | 前端交互核验 + [ui-design.md](ui-design.md) |
-| `NFR-04` | 单实例 `Mutex`、DWM 深浅色热同步、`ResizeObserver` 内容贴合与 `window_state` 最大化自适应、`mock.js` 离线预览 | `ui` | [verify_ui_layout.py](../scripts/verify_ui_layout.py) + `--smoke-test` |
+| `NFR-04` | 单实例 `Mutex`、DWM 深浅色热同步、首次紧凑单栏与平滑宽度展开动画、横纵双向弹性居中 + `MinimumSize` 零滚动条、`mock.js` 离线预览 | `ui` | [verify_ui_layout.py](../scripts/verify_ui_layout.py) + `--smoke-test` |
+| `NFR-05` | 计划任务 `<Priority>3</Priority>` + 进程 `AboveNormal`、EC 异步触发（超时强杀）、4 路并发 Named Pipe、消息批处理上限、首次连接超时自动拉起重试 | `agent` / `battery-charge` / `ui` / `install.ps1` | 管道集成测试 + 计划任务配置核验 |
+| `NFR-06` | `Program.cs` 全局未捕获异常兜底、`agent.log` 记 PID/优先级/关机、`agent/error.log` 记慢 IPC 与管道/触发异常、新增 `ui/error.log` | `agent` / `ui` / `Platform` | 单元测试 + 运行时日志核验 |

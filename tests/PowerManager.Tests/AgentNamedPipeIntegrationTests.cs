@@ -195,4 +195,71 @@ public sealed class AgentNamedPipeIntegrationTests
                 missingPipe,
                 timeoutMs: 150));
     }
+
+    [Fact]
+    public async Task Client_ResponseTimeout_ThrowsAgentResponseTimeoutException_AndCancelsHandler()
+    {
+        string pipeName = NewPipeName();
+        var handlerCanceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var server = new AgentNamedPipeServer(async (req, ct) =>
+        {
+            if (req.Command == AgentIpcCommand.GetStatus)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    handlerCanceled.TrySetResult(true);
+                    throw;
+                }
+            }
+
+            return new AgentIpcResponse(Ok: true, Message: "pong");
+        }, pipeName);
+
+        server.Start();
+
+        await Assert.ThrowsAsync<AgentResponseTimeoutException>(() =>
+            AgentNamedPipeClient.SendAsync(
+                new AgentIpcRequest(AgentIpcCommand.GetStatus),
+                pipeName,
+                timeoutMs: 1000,
+                responseTimeoutMs: 150));
+
+        Assert.True(await handlerCanceled.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        var okResp = await AgentNamedPipeClient.SendAsync(
+            new AgentIpcRequest(AgentIpcCommand.Ping),
+            pipeName,
+            timeoutMs: 1000);
+        Assert.True(okResp.Ok);
+    }
+
+    [Fact]
+    public async Task RoundTrip_StalledClient_DoesNotBlockOtherListeners()
+    {
+        string pipeName = NewPipeName();
+
+        using var server = new AgentNamedPipeServer(
+            _ => Task.FromResult(new AgentIpcResponse(Ok: true, Message: "fast-pong")),
+            pipeName);
+
+        server.Start();
+
+        // 连接后不发送任何数据，模拟卡住的客户端占住一路监听
+        using var stalled = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await stalled.ConnectAsync(2000);
+
+        var fastResp = await AgentNamedPipeClient.SendAsync(
+            new AgentIpcRequest(AgentIpcCommand.Ping),
+            pipeName,
+            timeoutMs: 1500,
+            responseTimeoutMs: 1500);
+
+        Assert.True(fastResp.Ok);
+        Assert.Equal("fast-pong", fastResp.Message);
+    }
 }

@@ -1,4 +1,4 @@
-"""Verify PowerManager UI layout invariants (intrinsic height + zero overflow on constrained viewports)."""
+"""Verify PowerManager UI layout invariants: zero scrollbars, full-height fill, and toggle behavior."""
 
 from __future__ import annotations
 
@@ -13,15 +13,20 @@ EDGE_CANDIDATES = [
     Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
 ]
 
-# (name, width, height, query, max_allowed_main_height_or_None_for_viewport_check)
-CASES: list[tuple[str, int, int, str, int | None]] = [
-    ("compact-normal", 720, 960, "preset=normal&hideMockBar=1&audit=1", 730),
-    ("compact-draft", 720, 960, "preset=normal&draft=1&hideMockBar=1&audit=1", 815),
-    ("expanded-draft", 960, 960, "preset=normal&draft=1&expanded=1&hideMockBar=1&audit=1", 815),
-    ("max-1440x912-normal", 1440, 912, "preset=normal&expanded=1&maximized=1&hideMockBar=1&audit=1", None),
-    ("max-1440x912-run", 1440, 912, "preset=run&expanded=1&maximized=1&hideMockBar=1&audit=1", None),
-    ("max-1920x1040-run", 1920, 1040, "preset=run&expanded=1&maximized=1&hideMockBar=1&audit=1", None),
-    ("max-1920x1040-draft", 1920, 1040, "preset=normal&draft=1&expanded=1&maximized=1&hideMockBar=1&audit=1", None),
+# (name, win_w, win_h, query, expect_toggle_visible, expect_expanded)
+# Note: headless Edge --window-size includes ~97px browser chrome.
+CASES: list[tuple[str, int, int, str, bool | None, bool | None]] = [
+    ("min-600x640-normal", 600, 737, "preset=normal&hideMockBar=1&audit=1", True, None),
+    ("min-600x640-draft", 600, 737, "preset=normal&draft=1&hideMockBar=1&audit=1", True, None),
+    ("compact-720x700-normal", 720, 797, "preset=normal&hideMockBar=1&audit=1", True, False),
+    ("compact-720x700-draft", 720, 797, "preset=normal&draft=1&hideMockBar=1&audit=1", True, False),
+    ("click-toggle-expand", 720, 797, "preset=normal&clickToggle=1&hideMockBar=1&audit=1", True, True),
+    ("drag-wide-900x700-auto", 920, 797, "preset=normal&hideMockBar=1&audit=1", True, True),
+    ("expanded-960x700-draft", 960, 797, "preset=normal&draft=1&expanded=1&hideMockBar=1&audit=1", True, True),
+    ("click-toggle-collapse", 960, 797, "preset=normal&expanded=1&clickToggle=1&hideMockBar=1&audit=1", True, False),
+    ("tall-720x900-normal", 720, 997, "preset=normal&hideMockBar=1&audit=1", True, None),
+    ("max-1440x912-run", 1440, 1009, "preset=run&expanded=1&maximized=1&hideMockBar=1&audit=1", False, True),
+    ("max-1920x1040-draft", 1920, 1137, "preset=normal&draft=1&expanded=1&maximized=1&hideMockBar=1&audit=1", False, True),
 ]
 
 
@@ -36,7 +41,14 @@ def find_edge() -> Path:
 
 
 def check_case(
-    edge: Path, index_uri: str, name: str, width: int, height: int, query: str, max_main_h: int | None
+    edge: Path,
+    index_uri: str,
+    name: str,
+    width: int,
+    height: int,
+    query: str,
+    expect_toggle_visible: bool | None,
+    expect_expanded: bool | None,
 ) -> tuple[bool, str]:
     url = f"{index_uri}?{query}"
     cmd = [
@@ -56,19 +68,37 @@ def check_case(
     dom = proc.stdout
     m_sh = re.search(r'data-scroll-height="(\d+)"', dom)
     m_ch = re.search(r'data-client-height="(\d+)"', dom)
-    m_mh = re.search(r'data-main-height="(\d+)"', dom)
-    if not m_sh or not m_ch or not m_mh:
+    m_msh = re.search(r'data-main-scroll-height="(\d+)"', dom)
+    m_bb = re.search(r'data-battery-bottom="(\d+)"', dom)
+    m_mw = re.search(r'data-main-width="(\d+)"', dom)
+    m_cw = re.search(r'data-client-width="(\d+)"', dom)
+    m_tv = re.search(r'data-toggle-visible="(true|false)"', dom)
+    m_re = re.search(r'data-rules-expanded="(true|false)"', dom)
+    if not (m_sh and m_ch and m_msh and m_bb and m_mw and m_cw and m_tv and m_re):
         return False, f"{name} ({width}x{height}): missing layout audit attributes"
 
-    sh, ch, mh = int(m_sh.group(1)), int(m_ch.group(1)), int(m_mh.group(1))
-    if max_main_h is not None:
-        ok = mh > 0 and mh <= max_main_h
-        status = "OK" if ok else "TALL"
-        return ok, f"[{status}] {name:20s} width={width}  intrinsicMainHeight={mh} <= {max_main_h}"
+    sh, ch, msh, bb = int(m_sh.group(1)), int(m_ch.group(1)), int(m_msh.group(1)), int(m_bb.group(1))
+    mw, cw = int(m_mw.group(1)), int(m_cw.group(1))
+    toggle_visible = m_tv.group(1) == "true"
+    rules_expanded = m_re.group(1) == "true"
+    bottom_gap = ch - bb
 
-    ok = sh <= ch
-    status = "OK" if ok else "OVERFLOW"
-    return ok, f"[{status}] {name:20s} viewport={width}x{height}  scrollHeight={sh} <= clientHeight={ch} (main={mh})"
+    errors: list[str] = []
+    if sh > ch or msh > ch:
+        errors.append(f"OVERFLOW(scroll={sh}, mainScroll={msh} > client={ch})")
+    if bottom_gap < 0 or bottom_gap > 28:
+        errors.append(f"BOTTOM_GAP({bottom_gap}px not in 0..28)")
+    if expect_toggle_visible is not None and toggle_visible != expect_toggle_visible:
+        errors.append(f"TOGGLE(visible={toggle_visible}, expected={expect_toggle_visible})")
+    if expect_expanded is not None and rules_expanded != expect_expanded:
+        errors.append(f"EXPANDED(actual={rules_expanded}, expected={expect_expanded})")
+
+    ok = not errors
+    tag = "OK" if ok else "FAIL"
+    detail = f"vp={cw}x{ch} mainW={mw} mainScroll={msh}/{ch} bottomGap={bottom_gap}px toggle={toggle_visible} exp={rules_expanded}"
+    if errors:
+        detail += " :: " + "; ".join(errors)
+    return ok, f"[{tag}] {name:24s} {detail}"
 
 
 def main() -> int:
@@ -81,8 +111,8 @@ def main() -> int:
     edge = find_edge()
     index_uri = index_path.as_uri()
     failed = 0
-    for name, w, h, query, max_main_h in CASES:
-        ok, line = check_case(edge, index_uri, name, w, h, query, max_main_h)
+    for case in CASES:
+        ok, line = check_case(edge, index_uri, *case)
         print(line)
         if not ok:
             failed += 1

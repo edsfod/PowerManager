@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace PowerManager.UI;
 
 /// <summary>
-/// WebView2 前端与宿主之间的 JSON-RPC 路由器（10 项桥接方法契约见 docs/design.md §四）。
+/// WebView2 前端与宿主之间的 JSON-RPC 路由器（9 项桥接方法契约见 docs/design.md §四）。
 /// </summary>
 internal sealed class WebRpcBridge
 {
@@ -16,20 +16,17 @@ internal sealed class WebRpcBridge
 
     private readonly UiBackendService _backend;
     private readonly Action<bool> _onSetExpanded;
-    private readonly Action<double> _onSetContentHeight;
     private readonly Action _onCloseWindow;
     private readonly Action _onSmokeReady;
 
     public WebRpcBridge(
         UiBackendService backend,
         Action<bool> onSetExpanded,
-        Action<double> onSetContentHeight,
         Action onCloseWindow,
         Action onSmokeReady)
     {
         _backend = backend;
         _onSetExpanded = onSetExpanded;
-        _onSetContentHeight = onSetContentHeight;
         _onCloseWindow = onCloseWindow;
         _onSmokeReady = onSmokeReady;
     }
@@ -96,17 +93,6 @@ internal sealed class WebRpcBridge
                     bool expanded = req.Params?.GetBoolOrDefault("expanded") ?? false;
                     _backend.SaveRulesExpandedPref(expanded);
                     _onSetExpanded(expanded);
-                    result = new UiActionResult(true);
-                    break;
-                }
-
-                case "set_content_height":
-                {
-                    double? height = req.Params?.GetDoubleOrDefault("height");
-                    if (height is > 0)
-                    {
-                        _onSetContentHeight(height.Value);
-                    }
                     result = new UiActionResult(true);
                     break;
                 }
