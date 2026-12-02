@@ -8,10 +8,10 @@
 
 | 层级 | 工具 / 入口 | 运行条件 | 覆盖目标 |
 |---|---|---|---|
-| **1. 纯函数单元测试** | `dotnet test PowerManager.sln` | 无硬件依赖、无需管理员 | 策略计算、睡眠/过热/休眠状态机、闹钟规划、醒来摘要、冲高回落、WMI 编解码、JSON Schema 向后兼容 |
-| **2. 平台与 IPC 集成测试** | `dotnet test PowerManager.sln`（`AgentNamedPipeIntegrationTests`、`PlatformStorageAndXmlTests`） | 普通用户、本地回环管道 | 单用户 SID ACL 管道回环、4 路并发监听、慢客户端不阻塞、响应超时取消排队、原子存储与日志轮换 |
-| **3. UI 布局与交互自动化** | `python scripts/verify_ui_layout.py` | 系统自带 Microsoft Edge（无头模式） | 最小尺寸/默认紧凑/展开 `960px`/拉宽自动展开/窄高窗/最大化共 11 组场景：零滚动条、全高贴底、折叠按钮可见性与点击展开/收起交互 |
-| **4. 宿主冒烟测试** | `PowerManager.UI.exe --dry-run --smoke-test` | 普通用户、WebView2 Runtime | 验证内嵌静态资源加载、WebView2 初始化、首帧渲染与 JSON-RPC 往返（退出码 `0`） |
+| **1. 纯函数与 UI 后端单元测试** | `dotnet test PowerManager.sln` | 无硬件依赖、无需管理员 | 策略计算、睡眠/过热/休眠状态机、闹钟规划、醒来摘要、冲高回落、EC 采样规划、WMI 编解码、JSON Schema 兼容、UI 视图格式化/RPC 桥接与生产产物剥离验证 |
+| **2. 平台与 IPC 集成测试** | `dotnet test PowerManager.sln`（`AgentNamedPipeIntegrationTests`、`PlatformStorageAndXmlTests`） | 普通用户、本地回环管道 | 单用户 SID ACL 管道回环、4 路并发监听、慢客户端不阻塞、响应超时取消排队、原子存储、`WaitForEcStateRefreshAsync` 与日志轮换 |
+| **3. UI 几何不变量与交互矩阵** | `python scripts/verify_ui_layout.py` | 系统自带 Edge（单实例隔离 CDP） | 消费 C# 真实 `UiStateView` JSON + `scripts/ui_layout_audit.js`，以 `WindowWidthAnimator.cs` 尺寸常量为单一来源执行 6 视口 × 8 状态 + 8 项交互状态机（共 56 项）的零溢出、零重叠、零控件压扁与双向草稿零 IPC 校验，失败自动截屏 |
+| **4. 真实 WebView2 宿主审计** | `PowerManager.UI.exe --dry-run --smoke-test --smoke-audit-script scripts/ui_layout_audit.js` | 普通用户、WebView2 Runtime | 在真实 WinForms 边框、系统 DPI 与 WebView2 渲染下验证资源加载、RPC 往返及默认/草稿/主动睡眠态几何不变量（退出码 `0`） |
 | **5. 文档一致性校验** | `python scripts/verify_doc_traceability.py` | Python 3 | 校验 `docs/requirements.md` 与 `docs/design.md` §七 需求追踪矩阵 100% 双向一致 |
 | **6. 实机端到端与高负载核验** | `python scripts/verify_e2e_runtime.py`、`scripts/verify_power_boundaries.py`、`scripts/verify_wmi_readonly.py`、`pmctl status` | 实机（部分需管理员） | `Agent` `AboveNormal` 优先级与连通性、`Battery-ChargeLimit` 真实拉起与 `state.json` 落盘耗时、S0/S3 与 WMI 边界、三份错误日志零新增 |
 
@@ -19,29 +19,20 @@
 
 ## 二、 提交前必跑自动化门禁
 
-所有代码或文档改动在提交与发布前，须全部通过以下门禁：
+通过统一分层测试入口一键执行（发布前须跑通 `--tier full`）：
 
 ```powershell
-# 1. 全量编译（0 Warning / 0 Error）
-dotnet build PowerManager.sln --nologo -v minimal
+# 快速层（编译 + 141 项 xUnit + 23/23 文档追踪）
+python scripts/test_all.py --tier fast
 
-# 2. 全量单元与集成测试（当前 102 项）
-dotnet test PowerManager.sln --nologo --no-build
+# UI 层（fast + 56 项几何不变量与交互矩阵 + 真实 WebView2 宿主布局审计）
+python scripts/test_all.py --tier ui
 
-# 3. 需求与设计双向追踪校验（当前 23/23）
-python scripts/verify_doc_traceability.py
-
-# 4. UI 布局、零滚动条与展开/收起交互校验（当前 11/11）
-python scripts/verify_ui_layout.py
-
-# 5. 发布后 UI 宿主冒烟测试（退出码 0）
-.\dist\PowerManager.UI.exe --dry-run --smoke-test
-
-# 6. 发布后实机端到端校验（验证 Agent 优先级、pmctl 连通性、Battery-ChargeLimit 真实消费请求与 state.json 更新）
-python scripts/verify_e2e_runtime.py
+# 全量发布层（ui + 实机端到端 verify_e2e_runtime.py；需先运行 scripts/publish.ps1）
+python scripts/test_all.py --tier full
 ```
 
-### 1. 单元与集成测试套件（`tests/PowerManager.Tests/`）
+### 1. 单元与集成测试套件（`tests/PowerManager.Tests/`，当前 141 项）
 - `PowerModeCalculatorTests.cs`：普通/保持运行超时参数、Windows 电源模式阈值（50%）、保持运行时长范围（`0` 与 `1–24`h）、电量每变 5% 触发判定。
 - `SleepGuardEngineTests.cs`：普通合盖 1 分钟、通勤 32 分钟闲置接管、40 °C 过热与开盖活动跳过、2 分钟休眠兜底与拒绝重试、合盖意外唤醒兜底。
 - `WakeAlarmPlannerTests.cs`：单一 Waitable Timer 最早到期时刻汇总与 `> 30s` 冻结判定。
@@ -50,18 +41,21 @@ python scripts/verify_e2e_runtime.py
 - `EcSensorSamplingPlannerTests.cs`：首次全量自发现、常规有效集合扫描、`≤ 60 秒` 快路径最热前 2 路采样与慢变传感器合并。
 - `MateBookWmiCodecTests.cs`：`03 10` / `03 11` / `02 0C 15` WMI 指令帧编解码边界。
 - `SchemaCompatibilityTests.cs`：`original.json`、`mode.json`、`state.json`、`prefs.json` 跨版本反序列化兼容。
-- `PlatformStorageAndXmlTests.cs`：原子写、请求白名单校验与拒绝重解析点、**`WaitForEcStateRefreshAsync` 等待 `state.json` 真实更新与超时返回**、日志轮换、Toast XML 构造。
-- `AgentNamedPipeIntegrationTests.cs`：管道正常往返、异常恢复、非法 JSON 容错、顺序与并发客户端、缺失管道超时、**响应超时抛出 `AgentResponseTimeoutException` 并取消服务端排队处理器**、**卡住的慢客户端不阻塞其余监听实例**。
+- `PlatformStorageAndXmlTests.cs`：原子写、请求白名单校验与拒绝重解析点、`WaitForEcStateRefreshAsync` 等待 `state.json` 真实更新与超时返回、日志轮换、Toast XML 构造。
+- `AgentNamedPipeIntegrationTests.cs`：管道正常往返、异常恢复、非法 JSON 容错、顺序与并发客户端、缺失管道超时、响应超时抛出 `AgentResponseTimeoutException` 并取消服务端排队处理器、卡住的慢客户端不阻塞其余监听实例。
+- `UiBackendAndFormatterTests.cs` + `UiFixtureFactory.cs`：拔电电流归零与 `slow` 保护、实时 `BatteryStatus` 覆盖缓存、回落/手动取消原因翻译、保持运行定时/不限时/过期格式化、`--dry-run` 请求隔离（含 `CancelBoost`）与回环管道读写、`WebRpcBridge` 10 项路由、生产 HTML 剥离 `mock.js` 与测试代码验证，以及基于真实 `PowerPolicy` + `UiStateFormatter` 导出 UI 布局测试所需的 `UiStateView` JSON 快照。
+- `AgentOrchestrationTests.cs`：`AgentAlarmScheduler` 冲高达标检测（含 `96%–99%` 非 5% 步进目标）、到期回落判定、15 秒冷却钳位与冻结检测；`WakeSummaryCoordinator` 初始锁屏态暂存与短离开过滤；`AgentController` 干跑模式完整 Named Pipe IPC 生命周期与优雅退出。
+- `BatteryChargeAndCliTests.cs`：`BatteryCharge` 队列 `Boost`/`CancelBoost` 优先级解析与干跑/互斥参数校验；`pmctl` 各子命令（`paths` / `boost` / `boost cancel` / `restore-original` / 非法参数退出码）验证。
 
-### 2. UI 自动化校验矩阵（`scripts/verify_ui_layout.py`）
-基于无头 Edge Blink 引擎与 `mock.js` 审计模式，逐项校验 11 组视口与交互：
-- **零滚动条底线**：`scrollHeight <= clientHeight` 且 `main.scrollHeight <= clientHeight`；
-- **全高贴底（无上下黑边）**：`.battery-card` 底边距视口底部 `0–28px`（含 `min-580x640`、`compact-640x760`、`tall-640x900`、`max-1440x912`、`max-1920x1040`）；
-- **展开/收起交互与宽屏联动**：
-  - `click-toggle-expand`：在 `640px` 下点击 `#rules-toggle` 后进入展开态且折叠按钮可见；
-  - `drag-wide-920x760-auto`：拉宽至 `>= 880px`（无 `expanded` 参数）时规则面板自动展开且折叠按钮仍可见；
-  - `click-toggle-collapse`：展开态点击 `#rules-toggle` 后收起面板；
-  - `max-1440x912-run` / `max-1920x1040-draft`：最大化态自动展开且隐藏折叠按钮。
+### 2. UI 几何不变量与交互矩阵（`scripts/verify_ui_layout.py` + `scripts/ui_layout_audit.js`）
+采用**生产/测试分离**与**单一数据源**设计：
+- **单一数据源**：状态 JSON 由 `UiFixtureFactory` 经真实 C# `PowerPolicy` + `UiStateFormatter` 序列化产出，通过 CDP 注入的 `window.chrome.webview` JSON-RPC stub 直接驱动 `app.js` 生产链路（不经过 `mock.js`）；视口边界直接解析自 `WindowWidthAnimator.cs`，通过 CDP `Emulation.setDeviceMetricsOverride` 精确设定客户区尺寸。
+- **笛卡尔积矩阵 + 交互状态机（当前 56 项）**：覆盖 6 组视口（最小、默认紧凑、窄高、拉宽自动展开、展开态、最大化）× 8 种状态（`normal`、`run`、`draft`、`boost`、`forced`、`run+forced` 最满组合、`slow`、`offline`）及 8 项交互（展开/收起切换、普通→保持运行草稿/不限时/确认、保持运行→普通草稿零 IPC 取消与确认、保持运行改时长草稿、发起冲高、冲高中内联二次确认取消、常驻离线启动入口）。
+- **硬几何不变量（由 `scripts/ui_layout_audit.js` 统一执行，Edge 矩阵与 WebView2 `--smoke-test` 共用）**：
+  - 根容器与所有可见内部容器均无横/纵向溢出，且直接子元素不得越过父容器边界（杜绝 `min-height: 0` 掩盖内部溢出）；
+  - 垂直堆叠链、跨区边界（遥测底部与 `hr`/冲高区）及网格/按钮组内兄弟元素严禁边界盒重叠；
+  - 进度条 `.meter`（`>= 5.5px`）、所有可见按钮/滑条/卡片不得被压扁或超出视口，且全高贴底无大黑边；
+  - 任意用例失败自动保存复现 PNG 截图到 `var/ui-audit-failures/`（支持 `--screenshots <dir>` 导出关键状态图供目视复核）。
 
 ---
 

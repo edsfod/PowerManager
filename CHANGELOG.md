@@ -4,6 +4,22 @@
 
 ---
 
+## v2.5.2 — 2026-12-02（根治 UI 布局与宽屏抖动、双向确认与冲高取消、Agent 达标触发修复及 1A+2A 测试体系重构）
+- **根治 UI 重叠、进度条压扁与宽屏缩放抖动**：
+  - 移除 [styles.css](src/PowerManager.UI/web/styles.css) 中 `.battery-card` 与遥测区的 `min-height: 0` 压扁陷阱，改为 `.battery-top`（`flex: 1.35 0 auto`）与 `#boost-off`（`flex: 1 0 auto`）上下按比例同步伸缩，并将 `.meter + .scale`、`.telemetry-stats + .pm-stats` 绑定为语义组（`.meter` 锁定 `flex-shrink: 0`）；
+  - 将 `main` 的 `max-width` 改为固定 `px/vw` 并将 `:has()` 密度微调限定在窄屏（`< 880px`），彻底消除宽屏切“保持运行”时的左右宽度跳动与字号缩放。
+- **双向模式安全确认与冲高中途取消（`NFR-03`、`CHG-02`）**：
+  - [app.js](src/PowerManager.UI/web/app.js) 与 [index.html](src/PowerManager.UI/web/index.html) 将“保持运行 → 点击普通”升级为对称待确认草稿态（虚线框 + 提示剩余倒计时 + 预览普通规则 + `取消`/`确认切回`，取消或关窗零 IPC，防止误触中断进行中任务）；
+  - 全链路新增单次冲高中途取消：`EcTaskRequestKind.CancelBoost`、`ChargeDecisionEngine.Decide(..., cancelBoost: true)`、`BatteryCharge --cancel-boost`、`pmctl boost cancel`、`WebRpcBridge` `cancel_boost` 及界面 `#boost-on` 内联二次确认按钮“结束冲高”（立即回落至 `75%–80%`）。
+- **文档与代码一致性对齐（零轮询修复）**：
+  - **D1**：[ChargeDecisionEngine.cs](src/PowerManager.Core/Logic/ChargeDecisionEngine.cs) 新增纯函数 `ShouldTriggerForTargetReached`，[AgentController.cs](src/PowerManager.Agent/AgentController.cs) 在收到系统电量变化推送时（零轮询，配 15 秒冷却）检查非 5% 倍数冲高目标（`96%–99%`）达标并立即触发 `Battery-ChargeLimit` 打标 `FullSinceUtc`；
+  - **D2**：保持运行到期且合盖统一走 1 分钟普通合盖延迟队列（与手动切普通完全一致）；
+  - **D3**：[DisplayAndInputInterop.cs](src/PowerManager.Platform/Win32/DisplayAndInputInterop.cs) 新增 `IsSessionLocked()`（`WTSQuerySessionInformationW`），启动时初始化 `WakeSummaryCoordinator` 锁屏态；
+  - **D4/D5**：补正 [docs/design.md](docs/design.md) 依赖列表与启动参数及 [README.md](README.md) `pmctl` 子命令说明。
+- **测试体系重构（1A 生产/测试分离 + 2A 单一数据源 + 补齐编排层盲区）**：
+  - **1A**：[PowerManager.UI.csproj](src/PowerManager.UI/PowerManager.UI.csproj) 与 [EmbeddedWebAssets.cs](src/PowerManager.UI/EmbeddedWebAssets.cs) 生产打包彻底剥离 `mock.js` 与测试代码；几何不变量审计脚本独立为 [scripts/ui_layout_audit.js](scripts/ui_layout_audit.js)，测试时动态注入；
+  - **2A + 盲区补齐**：新增 [UiBackendAndFormatterTests.cs](tests/PowerManager.Tests/UiBackendAndFormatterTests.cs)、[UiFixtureFactory.cs](tests/PowerManager.Tests/UiFixtureFactory.cs)、[AgentOrchestrationTests.cs](tests/PowerManager.Tests/AgentOrchestrationTests.cs)、[BatteryChargeAndCliTests.cs](tests/PowerManager.Tests/BatteryChargeAndCliTests.cs)（xUnit 增至 **141 项**，`Agent` 行覆盖提至 **70.8%**、`BatteryCharge` 提至 **86.8%**、`Core` **96.4%**）；重写 [scripts/verify_ui_layout.py](scripts/verify_ui_layout.py) 基于真实 C# `UiStateView` JSON + 隔离 Edge CDP 校验 **56 项** 几何不变量与完整交互状态机；新增 [scripts/test_all.py](scripts/test_all.py)（`--tier fast|ui|full`）统一门禁。
+
 ## v2.5.1 — 2026-12-02（开窗后台静默刷新 EC 读数）
 - **开窗自动刷新 EC 读数**：
   - [MainForm.cs](src/PowerManager.UI/MainForm.cs) 与 [UiBackendService.cs](src/PowerManager.UI/UiBackendService.cs) 在每次打开界面时后台非阻塞触发一次 `ui-open` EC 刷新（10 秒内刚更新过或 `--dry-run`/`--smoke-test` 时跳过，不卡首屏、不弹多余提示），落盘后由 `state.json` `FileSystemWatcher` 自动同步更新“上次更新”时间与 4 项 EC 遥测，依然保持零周期轮询。

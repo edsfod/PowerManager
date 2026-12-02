@@ -8,7 +8,7 @@ namespace PowerManager.UI;
 /// </summary>
 internal sealed class WebRpcBridge
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
+    internal static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -75,6 +75,10 @@ internal sealed class WebRpcBridge
                     result = await _backend.RequestBoostAsync(target, hold, maxh);
                     break;
                 }
+
+                case "cancel_boost":
+                    result = await _backend.CancelBoostAsync();
+                    break;
 
                 case "refresh_ec":
                     result = await _backend.RefreshEcAsync();

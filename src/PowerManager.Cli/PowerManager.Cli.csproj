@@ -8,6 +8,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="PowerManager.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\PowerManager.Core\PowerManager.Core.csproj" />
     <ProjectReference Include="..\PowerManager.Platform\PowerManager.Platform.csproj" />
   </ItemGroup>

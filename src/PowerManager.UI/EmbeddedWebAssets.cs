@@ -19,11 +19,11 @@ internal static class EmbeddedWebAssets
     {
         string html = ReadEmbeddedText("PowerManager.UI.web.index.html");
         string css = ReadEmbeddedText("PowerManager.UI.web.styles.css");
-        string mockJs = ReadEmbeddedText("PowerManager.UI.web.mock.js");
         string appJs = ReadEmbeddedText("PowerManager.UI.web.app.js");
 
         html = ReplaceRequired(html, "<link rel=\"stylesheet\" href=\"styles.css\">", $"<style>\n{css}\n</style>");
-        html = ReplaceRequired(html, "<script src=\"mock.js\"></script>", $"<script>\n{mockJs}\n</script>");
+        // 生产 EXE 不内嵌离线预览用的 mock.js，保持生产产物零测试/假数据代码
+        html = ReplaceRequired(html, "<script src=\"mock.js\"></script>", string.Empty);
         html = ReplaceRequired(html, "<script src=\"app.js\"></script>", $"<script>\n{appJs}\n</script>");
         return html;
     }

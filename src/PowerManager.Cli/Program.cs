@@ -195,9 +195,36 @@ public static class Program
 
     private static int RunBoost(string[] args, AppPaths paths, bool dryRun)
     {
+        if (args.Length >= 2 && string.Equals(args[1], "cancel", StringComparison.OrdinalIgnoreCase))
+        {
+            var cancelReq = new EcTaskRequest(EcTaskRequestKind.CancelBoost, "pmctl cancel boost", null, DateTimeOffset.UtcNow);
+            if (!cancelReq.TryValidate(out string? cancelErr))
+            {
+                Console.Error.WriteLine($"参数校验失败：{cancelErr}");
+                return 1;
+            }
+
+            if (dryRun)
+            {
+                Console.WriteLine($"[DRY-RUN] 校验通过：将取消临时冲高并回落至 {PowerPolicy.DefaultChargeStartPercent}%–{PowerPolicy.DefaultChargeStopPercent}%。");
+                return 0;
+            }
+
+            string cancelFile = AtomicFileStore.WriteEcRequestAtomic(paths, cancelReq);
+            var (cancelStarted, cancelTriggerErr) = ScheduledTaskTrigger.TriggerTask(IpcConstants.BatteryChargeTaskName);
+            if (!cancelStarted)
+            {
+                Console.Error.WriteLine($"已写入取消请求 {Path.GetFileName(cancelFile)}，但触发计划任务失败：{cancelTriggerErr}");
+                return 1;
+            }
+
+            Console.WriteLine($"已发起取消临时冲高请求（将回落至 {PowerPolicy.DefaultChargeStartPercent}%–{PowerPolicy.DefaultChargeStopPercent}%）。");
+            return 0;
+        }
+
         if (args.Length < 2 || !int.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int targetStop))
         {
-            Console.Error.WriteLine("用法: pmctl boost <85..100> [--hold-min 60] [--max-hours 4]");
+            Console.Error.WriteLine("用法: pmctl boost <85..100|cancel> [--hold-min 60] [--max-hours 4]");
             return 1;
         }
 
@@ -270,7 +297,7 @@ public static class Program
         Console.WriteLine("用法:");
         Console.WriteLine("  pmctl status [--data-dir <path>] [--pipe-name <name>]");
         Console.WriteLine("  pmctl mode <normal|keep-running> [--hours 0|1..24] [--pipe-name <name>]");
-        Console.WriteLine("  pmctl boost <85..100> [--hold-min 60] [--max-hours 4] [--data-dir <path>] [--dry-run]");
+        Console.WriteLine("  pmctl boost <85..100|cancel> [--hold-min 60] [--max-hours 4] [--data-dir <path>] [--dry-run]");
         Console.WriteLine("  pmctl restore-original [--data-dir <path>] [--pipe-name <name>] [--dry-run]");
         Console.WriteLine("  pmctl paths [--data-dir <path>]");
     }

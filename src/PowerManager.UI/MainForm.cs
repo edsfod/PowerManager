@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Win32;
@@ -11,6 +12,7 @@ internal sealed class MainForm : Form
     private readonly UiBackendService _backend;
     private readonly bool _debug;
     private readonly bool _smokeTest;
+    private readonly string? _smokeAuditScriptPath;
     private readonly bool _initialExpanded;
     private readonly WebView2 _webView;
     private readonly WindowWidthAnimator _widthAnimator;
@@ -21,13 +23,16 @@ internal sealed class MainForm : Form
     private bool _lastMaximized;
 
     public bool SmokeTestPassed { get; private set; }
+    public string? SmokeTestFailure { get; private set; }
+    private bool _smokeAuditStarted;
 
-    public MainForm(AppPaths paths, UiBackendService backend, bool debug, bool smokeTest)
+    public MainForm(AppPaths paths, UiBackendService backend, bool debug, bool smokeTest, string? smokeAuditScriptPath = null)
     {
         _paths = paths;
         _backend = backend;
         _debug = debug;
         _smokeTest = smokeTest;
+        _smokeAuditScriptPath = smokeAuditScriptPath;
         _initialExpanded = backend.GetRulesExpandedPref();
 
         bool dark = EmbeddedWebAssets.IsSystemDarkMode();
@@ -48,10 +53,21 @@ internal sealed class MainForm : Form
             onCloseWindow: () => BeginInvoke(Close),
             onSmokeReady: () =>
             {
-                SmokeTestPassed = true;
                 if (_smokeTest)
                 {
-                    BeginInvoke(Close);
+                    if (!string.IsNullOrWhiteSpace(_smokeAuditScriptPath))
+                    {
+                        BeginInvoke(RunSmokeLayoutAuditAsync);
+                    }
+                    else
+                    {
+                        SmokeTestPassed = true;
+                        BeginInvoke(Close);
+                    }
+                }
+                else
+                {
+                    SmokeTestPassed = true;
                 }
             });
 
@@ -294,6 +310,85 @@ internal sealed class MainForm : Form
                 maximized
                     ? "{\"event\":\"window_state\",\"maximized\":true}"
                     : "{\"event\":\"window_state\",\"maximized\":false}");
+        }
+    }
+
+    private async void RunSmokeLayoutAuditAsync()
+    {
+        if (_smokeAuditStarted || IsDisposed || _webView.CoreWebView2 is null)
+        {
+            return;
+        }
+
+        _smokeAuditStarted = true;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_smokeAuditScriptPath) || !File.Exists(_smokeAuditScriptPath))
+            {
+                SmokeTestPassed = false;
+                SmokeTestFailure = $"Smoke audit script not found: {_smokeAuditScriptPath}";
+                Console.Error.WriteLine(SmokeTestFailure);
+                return;
+            }
+
+            string auditLib = await File.ReadAllTextAsync(_smokeAuditScriptPath);
+            _ = await _webView.CoreWebView2.ExecuteScriptAsync(auditLib);
+
+            const string script = """
+                (() => {
+                  if (typeof window.__pmAuditLayout !== 'function') {
+                    return { ok: false, stage: 'bootstrap', violations: ['MISSING___pmAuditLayout'] };
+                  }
+                  const stages = [];
+                  stages.push({ stage: 'initial', report: window.__pmAuditLayout() });
+
+                  const runTile = document.getElementById('t-run');
+                  if (runTile && !runTile.classList.contains('on') && !runTile.classList.contains('draft')) {
+                    runTile.click();
+                  }
+                  stages.push({ stage: 'draft', report: window.__pmAuditLayout() });
+
+                  const forcedBar = document.getElementById('forced-sleep-bar');
+                  if (forcedBar) forcedBar.classList.remove('hidden');
+                  stages.push({ stage: 'draft_forced', report: window.__pmAuditLayout() });
+
+                  const failed = stages.filter(s => !s.report.ok);
+                  return {
+                    ok: failed.length === 0,
+                    stages
+                  };
+                })()
+                """;
+
+            string raw = await _webView.CoreWebView2.ExecuteScriptAsync(script);
+            _paths.EnsureDirectoriesExist();
+            string auditPath = Path.Combine(_paths.UiDir, "smoke-audit.json");
+            File.WriteAllText(auditPath, raw);
+
+            using var doc = JsonDocument.Parse(raw);
+            bool ok = doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("ok", out var okProp)
+                && okProp.ValueKind == JsonValueKind.True;
+
+            SmokeTestPassed = ok;
+            if (!ok)
+            {
+                SmokeTestFailure = raw;
+                Console.Error.WriteLine($"WebView2 smoke layout audit failed: {raw}");
+            }
+        }
+        catch (Exception ex)
+        {
+            SmokeTestPassed = false;
+            SmokeTestFailure = ex.ToString();
+            Console.Error.WriteLine($"WebView2 smoke layout audit exception: {ex}");
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                Close();
+            }
         }
     }
 

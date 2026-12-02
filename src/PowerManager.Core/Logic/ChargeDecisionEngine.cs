@@ -8,13 +8,54 @@ namespace PowerManager.Core.Logic;
 /// </summary>
 public static class ChargeDecisionEngine
 {
+    /// <summary>
+    /// 判断在收到系统电量变化推送时，是否应立即触发 EC 任务以打标冲高达标时间（FullSinceUtc）。
+    /// 解决非 5% 倍数目标（如 96%–99%）不命中历史步进导致无法开始保持计时的问题（零轮询）。
+    /// </summary>
+    public static bool ShouldTriggerForTargetReached(BoostState? boost, bool acOnline, int batteryPercent) =>
+        acOnline
+        && boost is { Active: true }
+        && !boost.FullSinceUtc.HasValue
+        && batteryPercent >= boost.TargetStop;
+
     public static ChargeDecision Decide(
         BoostState currentBoost,
         bool acOnline,
         int batteryPercent,
         DateTimeOffset nowUtc,
-        BoostRequest? newBoostRequest = null)
+        BoostRequest? newBoostRequest = null,
+        bool cancelBoost = false)
     {
+        if (cancelBoost && newBoostRequest is null)
+        {
+            if (!currentBoost.Active)
+            {
+                return new ChargeDecision(
+                    Target: ChargeThresholds.Default,
+                    NextBoost: currentBoost,
+                    Started: false,
+                    Reverted: false,
+                    Reason: "No active boost to cancel");
+            }
+
+            string cancelReason = $"Manually cancelled by user (reverted to {PowerPolicy.DefaultChargeStartPercent}%-{PowerPolicy.DefaultChargeStopPercent}%)";
+            var cancelledBoost = currentBoost with
+            {
+                Active = false,
+                FullSinceUtc = null,
+                UnpluggedSinceUtc = null,
+                RevertedAtUtc = nowUtc,
+                LastReason = cancelReason
+            };
+
+            return new ChargeDecision(
+                Target: ChargeThresholds.Default,
+                NextBoost: cancelledBoost,
+                Started: false,
+                Reverted: true,
+                Reason: cancelReason);
+        }
+
         if (newBoostRequest is not null)
         {
             if (!newBoostRequest.TryValidate(out var validationError))

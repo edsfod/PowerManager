@@ -17,6 +17,7 @@ internal static class Program
         bool debug = args.Any(a => string.Equals(a, "--debug", StringComparison.OrdinalIgnoreCase));
         bool dryRun = args.Any(a => string.Equals(a, "--dry-run", StringComparison.OrdinalIgnoreCase));
         bool smokeTest = args.Any(a => string.Equals(a, "--smoke-test", StringComparison.OrdinalIgnoreCase));
+        string? smokeAuditScript = ParseOption(args, "--smoke-audit-script");
         string? dataDir = AppPaths.ParseDataDirArg(args);
         string pipeName = ParseOption(args, "--pipe-name") ?? IpcConstants.AgentPipeName;
 
@@ -36,7 +37,7 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        using var form = new MainForm(paths, backend, debug, smokeTest);
+        using var form = new MainForm(paths, backend, debug, smokeTest, smokeAuditScript);
         Application.Run(form);
 
         if (smokeTest)

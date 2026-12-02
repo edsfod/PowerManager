@@ -29,7 +29,8 @@ public sealed class AgentController : IDisposable
     private readonly WaitableTimerHandle _timer = new();
     private readonly AgentMessageWindow _window = new();
     private readonly AgentNamedPipeServer _pipeServer;
-    private readonly AgentSystemActions _actions;
+    private readonly IAgentSystemActions _actions;
+    private readonly IAgentEnvironment _env;
     private readonly AgentAlarmScheduler _scheduler;
     private readonly WakeSummaryCoordinator _wakeSummary;
     private readonly FileSystemWatcher _stateWatcher;
@@ -46,26 +47,43 @@ public sealed class AgentController : IDisposable
     private DateTimeOffset? _commuteTempCheckDueUtc;
     private DateTimeOffset? _commuteTempReadDueUtc;
     private DateTimeOffset? _boostRevertCooldownUntilUtc;
+    private DateTimeOffset? _boostTargetTriggerCooldownUntilUtc;
 
     public AgentController(AppPaths paths, string pipeName, bool dryRun)
+        : this(paths, pipeName, dryRun, actions: null, environment: null)
+    {
+    }
+
+    internal AgentController(
+        AppPaths paths,
+        string pipeName,
+        bool dryRun,
+        IAgentSystemActions? actions,
+        IAgentEnvironment? environment)
     {
         _paths = paths;
         _pipeName = pipeName;
         _dryRun = dryRun;
+        _env = environment ?? DefaultAgentEnvironment.Instance;
         _log = new RotatingUtcLogger(paths.AgentLogPath);
         _errorLog = new RotatingUtcLogger(paths.AgentErrorLogPath);
 
         _paths.EnsureDirectoriesExist();
         _modeState = AtomicFileStore.ReadJsonOrDefault<ModeState>(_paths.ModeJsonPath)
-            ?? ModeState.CreateNormal(DateTimeOffset.UtcNow);
+            ?? ModeState.CreateNormal(_env.UtcNow);
 
-        var (ac, pct) = PowerSchemeInterop.GetOsPowerStatus();
+        var (ac, pct) = _env.GetOsPowerStatus();
         _acOnline = ac ?? true;
         _batteryPercent = pct ?? 100;
 
-        _actions = new AgentSystemActions(_paths, _dryRun, _log, _errorLog);
+        _actions = actions ?? new AgentSystemActions(_paths, _dryRun, _log, _errorLog);
         _scheduler = new AgentAlarmScheduler(_paths, _timer);
-        _wakeSummary = new WakeSummaryCoordinator(_log, _errorLog, _actions.SendToastSafe, _cts.Token);
+        _wakeSummary = new WakeSummaryCoordinator(
+            _log,
+            _errorLog,
+            _actions.SendToastSafe,
+            _cts.Token,
+            initialSessionLocked: _env.IsSessionLocked());
         _pipeServer = new AgentNamedPipeServer(EnqueueIpcAsync, _pipeName, message => _errorLog.TryWrite("WARN", message));
         _window.SystemEventReceived += OnSystemEvent;
 
@@ -114,11 +132,11 @@ public sealed class AgentController : IDisposable
         }
 
         _actions.EnsureOriginalSnapshot();
-        EvaluateModeExpiryIfNeeded(DateTimeOffset.UtcNow);
+        EvaluateModeExpiryIfNeeded(_env.UtcNow);
         _actions.ApplyPowerScheme(_modeState.ParsedMode, _forcedSleep is not null, "startup");
         _actions.ApplyWindowsPowerMode(_acOnline, _batteryPercent, "startup");
-        ScheduleCommuteCheckIfNeeded(DateTimeOffset.UtcNow);
-        RecomputeAndArmTimer(DateTimeOffset.UtcNow);
+        ScheduleCommuteCheckIfNeeded(_env.UtcNow);
+        RecomputeAndArmTimer(_env.UtcNow);
 
         _pipeServer.Start();
         _log.TryWrite("INFO", $"Agent entering event loop (pid={Environment.ProcessId}).");
@@ -197,13 +215,13 @@ public sealed class AgentController : IDisposable
 
         if (Interlocked.Exchange(ref _stateFileDirty, 0) != 0)
         {
-            RecomputeAndArmTimer(DateTimeOffset.UtcNow);
+            RecomputeAndArmTimer(_env.UtcNow);
         }
     }
 
-    private AgentIpcResponse HandleIpcOnMainThread(AgentIpcRequest req)
+    internal AgentIpcResponse HandleIpcOnMainThread(AgentIpcRequest req)
     {
-        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        DateTimeOffset nowUtc = _env.UtcNow;
 
         switch (req.Command)
         {
@@ -258,7 +276,7 @@ public sealed class AgentController : IDisposable
         _commuteTempReadDueUtc = null;
         _actions.PersistModeState(_modeState);
         _actions.ApplyPowerScheme(_modeState.ParsedMode, _forcedSleep is not null, "set normal");
-        if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(AgentMode.Normal, _lidClosed, DisplayAndInputInterop.HasExternalActiveDisplay()))
+        if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(AgentMode.Normal, _lidClosed, _env.HasExternalActiveDisplay()))
         {
             _normalLidSleepDueUtc = nowUtc + PowerPolicy.NormalLidCloseSleepDelay;
         }
@@ -267,9 +285,9 @@ public sealed class AgentController : IDisposable
         return new AgentIpcResponse(true, "已切换至普通模式。", _modeState, _forcedSleep is not null, _paths.DataDir);
     }
 
-    private void OnSystemEvent(PowerSystemEvent ev)
+    internal void OnSystemEvent(PowerSystemEvent ev)
     {
-        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        DateTimeOffset nowUtc = _env.UtcNow;
         try
         {
             switch (ev.Kind)
@@ -319,7 +337,7 @@ public sealed class AgentController : IDisposable
         if (closed)
         {
             _wakeSummary.MarkAwayStartIfNeeded(nowUtc, _batteryPercent);
-            bool hasExt = DisplayAndInputInterop.HasExternalActiveDisplay();
+            bool hasExt = _env.HasExternalActiveDisplay();
             if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(_modeState.ParsedMode, true, hasExt))
             {
                 _normalLidSleepDueUtc = nowUtc + PowerPolicy.NormalLidCloseSleepDelay;
@@ -379,15 +397,25 @@ public sealed class AgentController : IDisposable
             _actions.ApplyWindowsPowerMode(_acOnline, _batteryPercent, $"dc battery {percent}%");
         }
 
-        if (PowerModeCalculator.ShouldTriggerBatteryHistory(prev, percent))
+        bool historyStep = PowerModeCalculator.ShouldTriggerBatteryHistory(prev, percent);
+        bool boostTargetReached =
+            (_boostTargetTriggerCooldownUntilUtc is null || nowUtc >= _boostTargetTriggerCooldownUntilUtc.Value)
+            && _scheduler.ShouldTriggerBoostTargetReached(_acOnline, percent);
+
+        if (boostTargetReached)
+        {
+            _boostTargetTriggerCooldownUntilUtc = nowUtc.AddSeconds(15);
+            _actions.TriggerEcTask($"冲高达标 {percent}%", nowUtc);
+        }
+        else if (historyStep)
         {
             _actions.TriggerEcTask($"电量 {percent}%", nowUtc);
         }
     }
 
-    private void OnTimerFired()
+    internal void OnTimerFired()
     {
-        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        DateTimeOffset nowUtc = _env.UtcNow;
         try
         {
             if (_scheduler.IsTimerFrozen(nowUtc, out double driftSec))
@@ -410,9 +438,9 @@ public sealed class AgentController : IDisposable
             {
                 _actions.ApplyPowerScheme(_modeState.ParsedMode, _forcedSleep is not null, "keep_running expired");
                 _actions.SendToastSafe("保持运行到期", "已回到普通模式：插电闲置 1 小时睡，用电池 15 分钟睡，合盖 1 分钟睡", tag: "mode");
-                if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(AgentMode.Normal, _lidClosed, DisplayAndInputInterop.HasExternalActiveDisplay()))
+                if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(AgentMode.Normal, _lidClosed, _env.HasExternalActiveDisplay()))
                 {
-                    EnterForcedSleep("保持运行到期且合盖", nowUtc);
+                    _normalLidSleepDueUtc = nowUtc + PowerPolicy.NormalLidCloseSleepDelay;
                 }
             }
 
@@ -420,7 +448,7 @@ public sealed class AgentController : IDisposable
             if (_normalLidSleepDueUtc.HasValue && nowUtc >= _normalLidSleepDueUtc.Value)
             {
                 _normalLidSleepDueUtc = null;
-                if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(_modeState.ParsedMode, _lidClosed, DisplayAndInputInterop.HasExternalActiveDisplay()))
+                if (SleepGuardEngine.ShouldTriggerNormalLidCloseSleep(_modeState.ParsedMode, _lidClosed, _env.HasExternalActiveDisplay()))
                 {
                     EnterForcedSleep("合盖 1 分钟", nowUtc);
                 }
@@ -455,7 +483,7 @@ public sealed class AgentController : IDisposable
             _commuteTempCheckDueUtc = null;
             if (_modeState.ParsedMode == AgentMode.KeepRunning && !_acOnline)
             {
-                TimeSpan idle = DisplayAndInputInterop.GetUserIdleDuration();
+                TimeSpan idle = _env.GetUserIdleDuration();
                 if (SleepGuardEngine.ShouldTakeoverCommuteIdle(_modeState.ParsedMode, _acOnline, idle, _forcedSleep is not null))
                 {
                     EnterForcedSleep("通勤电池闲置 32 分钟接管", nowUtc);
@@ -476,7 +504,7 @@ public sealed class AgentController : IDisposable
             if (_modeState.ParsedMode == AgentMode.KeepRunning && !_acOnline && _forcedSleep is null)
             {
                 var state = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(_paths.StateJsonPath);
-                TimeSpan idle = DisplayAndInputInterop.GetUserIdleDuration();
+                TimeSpan idle = _env.GetUserIdleDuration();
                 var decision = SleepGuardEngine.EvaluateCommuteTemperature(
                     state?.Ec.BatteryC,
                     state?.UpdatedAtUtc,
@@ -503,7 +531,7 @@ public sealed class AgentController : IDisposable
             return;
         }
 
-        TimeSpan idle = DisplayAndInputInterop.GetUserIdleDuration();
+        TimeSpan idle = _env.GetUserIdleDuration();
         var tickAction = SleepGuardEngine.EvaluateForcedSleepTick(_forcedSleep, _lidClosed, idle, nowUtc);
         if (tickAction == ForcedSleepTickAction.AbortDueToUserActivity)
         {

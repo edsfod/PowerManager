@@ -21,7 +21,10 @@
     <div class="mode-layout">
       <div class="mode-left">
         <div class="tiles" role="radiogroup" aria-label="运行模式">
-          <button type="button" class="tile" id="t-normal" role="radio" aria-checked="false"><b>普通</b><span>合盖 1 分钟后睡</span></button>
+          <button type="button" class="tile" id="t-normal" role="radio" aria-checked="false">
+            <div class="tile-head"><b>普通</b><span class="draft-badge hidden" id="normal-draft-badge">待确认</span></div>
+            <span>合盖 1 分钟后睡</span>
+          </button>
           <button type="button" class="tile" id="t-run" role="radio" aria-checked="false">
             <div class="tile-head"><b>保持运行</b><span class="draft-badge hidden" id="run-draft-badge">待确认</span></div>
             <span>跑实验、通勤：插电不睡，合盖继续跑</span>
@@ -44,7 +47,7 @@
           <button type="button" class="btn btn-sm" id="b-run-confirm">确认</button>
         </span>
       </div>
-      <div class="runbar-ctrl">
+      <div class="runbar-ctrl" id="runbar-ctrl">
         <span class="faint">时长</span>
         <div class="slider-row">
           <input type="range" id="r-hours" min="1" max="24" step="1">
@@ -59,7 +62,7 @@
   </section>
 
   <section class="card battery-card">
-    <div>
+    <div class="battery-top">
       <div class="row spread">
         <h2 style="margin:0">电池</h2>
         <div class="read-actions">
@@ -70,25 +73,29 @@
           <button type="button" class="mini-btn" id="b-refresh-ec" title="按需拉起 EC 任务刷新温度、功耗与阈值读数">刷新读数</button>
         </div>
       </div>
-      <div class="row" style="gap:1.1rem; margin-top:.6rem; align-items:flex-end">
+      <div class="row" style="gap:1.1rem; margin-top:.45rem; align-items:flex-end">
         <div class="big num" id="pct"></div>
         <div style="padding-bottom:.25rem">
           <div class="flow" id="flow"></div>
           <div class="faint" id="hw"></div>
         </div>
       </div>
-      <div class="meter"><div class="fill" id="fill"></div><div class="band" id="band"><i id="band-label"></i></div></div>
-      <div class="scale num"><span>0</span><span>50</span><span>100</span></div>
-      <dl class="stats telemetry-stats">
-        <div class="stat"><dt>电池温度</dt><dd class="num" id="s-temp">–</dd></div>
-        <div class="stat"><dt>整机功耗</dt><dd class="num" id="s-power">–</dd></div>
-        <div class="stat"><dt>充电电流</dt><dd class="num" id="s-ma">–</dd></div>
-        <div class="stat"><dt>最热传感器</dt><dd class="num" id="s-hot">–</dd></div>
-      </dl>
-      <dl class="stats pm-stats">
-        <div class="stat pm-stat" id="pm-ac"><dt>插电电源模式</dt><dd id="pm-ac-v">–</dd></div>
-        <div class="stat pm-stat" id="pm-dc"><dt>电池电源模式</dt><dd id="pm-dc-v">–</dd></div>
-      </dl>
+      <div class="meter-group">
+        <div class="meter"><div class="fill" id="fill"></div><div class="band" id="band"><i id="band-label"></i></div></div>
+        <div class="scale num"><span>0</span><span>50</span><span>100</span></div>
+      </div>
+      <div class="stats-group">
+        <dl class="stats telemetry-stats">
+          <div class="stat"><dt>电池温度</dt><dd class="num" id="s-temp">–</dd></div>
+          <div class="stat"><dt>整机功耗</dt><dd class="num" id="s-power">–</dd></div>
+          <div class="stat"><dt>充电电流</dt><dd class="num" id="s-ma">–</dd></div>
+          <div class="stat"><dt>最热传感器</dt><dd class="num" id="s-hot">–</dd></div>
+        </dl>
+        <dl class="stats pm-stats">
+          <div class="stat pm-stat" id="pm-ac"><dt>插电电源模式</dt><dd id="pm-ac-v">–</dd></div>
+          <div class="stat pm-stat" id="pm-dc"><dt>电池电源模式</dt><dd id="pm-dc-v">–</dd></div>
+        </dl>
+      </div>
       <div class="note" id="note"></div>
     </div>
     <hr>
@@ -116,7 +123,7 @@
           <span class="chips" id="b-max"></span>
         </div>
       </div>
-      <div class="row spread" style="margin-top:.55rem">
+      <div class="row spread" style="margin-top:.2rem">
         <span class="faint">拔电出门也会回到 75%–80%</span>
         <button class="btn" id="b-go">开始冲高</button>
       </div>
@@ -124,7 +131,16 @@
     <div id="boost-on" class="boosting hidden">
       <div class="row spread"><b id="bo-title"></b><span class="faint num" id="bo-deadline"></span></div>
       <div class="progress"><div id="bo-bar"></div></div>
-      <div class="faint" id="bo-text"></div>
+      <div class="row spread" style="gap:.6rem; align-items:center">
+        <div class="faint" id="bo-text"></div>
+        <div class="runbar-actions">
+          <button type="button" class="mini-btn" id="b-boost-cancel">结束冲高</button>
+          <span class="runbar-actions hidden" id="boost-cancel-confirm">
+            <button type="button" class="mini-btn" id="b-boost-cancel-no">取消</button>
+            <button type="button" class="btn btn-sm" id="b-boost-cancel-yes">确认结束</button>
+          </span>
+        </div>
+      </div>
     </div>
   </section>
   <footer class="mock-bar hidden" id="mock-bar">

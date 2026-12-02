@@ -27,12 +27,14 @@ internal sealed class WakeSummaryCoordinator
         RotatingUtcLogger log,
         RotatingUtcLogger errorLog,
         Action<string, string, string> sendToast,
-        CancellationToken shutdownToken)
+        CancellationToken shutdownToken,
+        bool initialSessionLocked = false)
     {
         _log = log;
         _errorLog = errorLog;
         _sendToast = sendToast;
         _shutdownToken = shutdownToken;
+        _sessionLocked = initialSessionLocked;
     }
 
     public void AddNote(string note) => _awayNotes.Add(note);

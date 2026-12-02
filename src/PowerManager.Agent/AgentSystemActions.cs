@@ -7,10 +7,41 @@ using PowerManager.Platform.Win32;
 
 namespace PowerManager.Agent;
 
+internal interface IAgentSystemActions
+{
+    void EnsureOriginalSnapshot();
+    void ApplyPowerScheme(AgentMode mode, bool forcedSleepActive, string reason);
+    void ApplyWindowsPowerMode(bool acOnline, int batteryPercent, string reason);
+    void RestoreOriginalSettings();
+    void PersistModeState(ModeState modeState);
+    void TriggerEcTask(string reason, DateTimeOffset nowUtc);
+    bool TryHibernate();
+    void SendToastSafe(string title, string body, string tag = "status");
+}
+
+internal interface IAgentEnvironment
+{
+    DateTimeOffset UtcNow { get; }
+    (bool? AcOnline, int? Percent) GetOsPowerStatus();
+    bool HasExternalActiveDisplay();
+    TimeSpan GetUserIdleDuration();
+    bool IsSessionLocked();
+}
+
+internal sealed class DefaultAgentEnvironment : IAgentEnvironment
+{
+    public static DefaultAgentEnvironment Instance { get; } = new();
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+    public (bool? AcOnline, int? Percent) GetOsPowerStatus() => PowerSchemeInterop.GetOsPowerStatus();
+    public bool HasExternalActiveDisplay() => DisplayAndInputInterop.HasExternalActiveDisplay();
+    public TimeSpan GetUserIdleDuration() => DisplayAndInputInterop.GetUserIdleDuration();
+    public bool IsSessionLocked() => DisplayAndInputInterop.IsSessionLocked();
+}
+
 /// <summary>
 /// 封装常驻调度层的系统副作用操作（电源方案/模式写入、快照持久化、EC 任务触发、休眠与 Toast），统一处理 dry-run 与日志。
 /// </summary>
-internal sealed class AgentSystemActions
+internal sealed class AgentSystemActions : IAgentSystemActions
 {
     private readonly AppPaths _paths;
     private readonly bool _dryRun;

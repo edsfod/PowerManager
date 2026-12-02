@@ -154,6 +154,12 @@ window.createPowerManagerMockHost = function createPowerManagerMockHost(onRefres
           state.boost = { active: true, target, hold, held: null, full_since_utc: null, deadline: fmtHm(end) };
           return { ok: true, msg: `Mock：已开始冲高到 ${target}%` };
         }
+        case 'cancel_boost':
+          state.battery.band = [75, 80];
+          state.battery.hw = [75, 80];
+          state.battery.last = '上次冲高已手动取消';
+          state.boost = { active: false };
+          return { ok: true, msg: 'Mock：已结束冲高，充电区间回到 75%–80%' };
         case 'refresh_ec':
           state.battery.read_at = fmtHm(new Date());
           state.battery.read_age_min = 0;

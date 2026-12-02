@@ -2,7 +2,8 @@ const $ = id => document.getElementById(id);
 let S = null;
 const pick = { target: null, hold: null, maxh: null };
 const RUN_HOUR_PRESETS = [2, 4, 8, 12, 24, 0];
-const runDraft = { active: false, hours: null };
+const modeDraft = { target: null, hours: null };
+let boostCancelPending = false;
 
 /* WebView2 JSON-RPC bridge with standalone browser Mock fallback */
 const hasWebViewHost = !!(window.chrome && window.chrome.webview);
@@ -52,6 +53,7 @@ const api = {
   get_state: () => callHost('get_state'),
   set_mode: (mode, hours) => callHost('set_mode', { mode, hours }),
   boost: (target, hold, maxh) => callHost('boost', { target, hold, maxh }),
+  cancel_boost: () => callHost('cancel_boost'),
   refresh_ec: () => callHost('refresh_ec'),
   open_data_dir: () => callHost('open_data_dir'),
   start_agent: () => callHost('start_agent'),
@@ -91,28 +93,40 @@ function formatEndHmAfterHours(hours) {
 function renderModeSection() {
   if (!S) return;
   const run = S.mode.mode === 'run';
-  const draftForNewRun = !run && runDraft.active;
-  const draftHours = runDraft.active && runDraft.hours != null ? runDraft.hours : S.mode.hours;
-  const draftForEdit = run && runDraft.active && draftHours !== S.mode.hours;
+  const draftForNewRun = !run && modeDraft.target === 'run';
+  const draftForNormal = run && modeDraft.target === 'normal';
+  const draftHours = modeDraft.target === 'run' && modeDraft.hours != null ? modeDraft.hours : S.mode.hours;
+  const draftForEdit = run && modeDraft.target === 'run' && draftHours !== S.mode.hours;
   const showRunbar = run || draftForNewRun;
 
   $('t-normal').classList.toggle('on', !run && !draftForNewRun);
-  $('t-normal').setAttribute('aria-checked', String(!run && !draftForNewRun));
-  $('t-run').classList.toggle('on', run);
+  $('t-normal').classList.toggle('draft', draftForNormal);
+  $('t-normal').setAttribute('aria-checked', String((!run && !draftForNewRun) || draftForNormal));
+  $('normal-draft-badge').classList.toggle('hidden', !draftForNormal);
+
+  $('t-run').classList.toggle('on', run && !draftForNormal);
   $('t-run').classList.toggle('draft', draftForNewRun);
-  $('t-run').setAttribute('aria-checked', String(run || draftForNewRun));
+  $('t-run').setAttribute('aria-checked', String((run && !draftForNormal) || draftForNewRun));
   $('run-draft-badge').classList.toggle('hidden', !draftForNewRun);
 
   const runbar = $('runbar');
   runbar.classList.toggle('hidden', !showRunbar);
-  runbar.classList.toggle('draft', draftForNewRun || draftForEdit);
+  runbar.classList.toggle('draft', draftForNewRun || draftForEdit || draftForNormal);
+  $('runbar-ctrl').classList.toggle('hidden', draftForNormal);
   $('forced-sleep-bar').classList.toggle('hidden', !S.forced_sleep);
 
   if (showRunbar) {
     const isIndefinite = draftHours === 0;
     const activeIndefinite = run && !S.mode.run_until_utc;
     const endPreview = isIndefinite ? null : formatEndHmAfterHours(draftHours);
-    if (draftForNewRun) {
+    if (draftForNormal) {
+      const curText = activeIndefinite
+        ? '当前保持运行'
+        : `当前剩余 ${S.mode.run_until_utc ? formatLeftFromUtc(S.mode.run_until_utc) : S.mode.left} 的保持运行`;
+      $('run-left').textContent = `待确认：切回普通模式（将结束${curText}）`;
+      $('b-run-confirm').textContent = '确认切回';
+      $('run-actions').classList.remove('hidden');
+    } else if (draftForNewRun) {
       $('run-left').textContent = isIndefinite
         ? '待确认：保持运行，直到手动改回'
         : `待确认：保持运行 ${draftHours} 小时（预计 ${endPreview} 回到普通）`;
@@ -137,19 +151,21 @@ function renderModeSection() {
       $('run-actions').classList.add('hidden');
     }
 
-    const r = $('r-hours');
-    const sliderRow = r.closest('.slider-row');
-    if (sliderRow) sliderRow.classList.toggle('muted-slider', isIndefinite);
-    if (!isIndefinite && Number(r.value) !== draftHours) r.value = draftHours;
-    $('v-hours').textContent = isIndefinite ? '直到手动改回' : `${draftHours} 小时`;
-    chips($('hours'), RUN_HOUR_PRESETS, draftHours, v => (v === 0 ? '直到手动改回' : `${v} 小时`), v => {
-      runDraft.active = true;
-      runDraft.hours = v;
-      renderModeSection();
-    });
+    if (!draftForNormal) {
+      const r = $('r-hours');
+      const sliderRow = r.closest('.slider-row');
+      if (sliderRow) sliderRow.classList.toggle('muted-slider', isIndefinite);
+      if (!isIndefinite && Number(r.value) !== draftHours) r.value = draftHours;
+      $('v-hours').textContent = isIndefinite ? '直到手动改回' : `${draftHours} 小时`;
+      chips($('hours'), RUN_HOUR_PRESETS, draftHours, v => (v === 0 ? '直到手动改回' : `${v} 小时`), v => {
+        modeDraft.target = 'run';
+        modeDraft.hours = v;
+        renderModeSection();
+      });
+    }
   }
 
-  const showRunRules = run || draftForNewRun;
+  const showRunRules = (run && !draftForNormal) || draftForNewRun;
   const R = showRunRules
     ? [['插电', '15 分钟关屏，不睡；合盖继续跑'], ['用电池', '5 分钟关屏，30 分钟没人操作才睡；电池到 40 °C 提前睡'],
        ['睡不下去', '2 分钟后休眠（后台忙时只能休眠）']]
@@ -226,12 +242,19 @@ function render(s) {
       $('bo-bar').style.width = Math.min(100, 100 * Math.max(0, (b.pct ?? 0) - lo) / Math.max(1, bo.target - lo)) + '%';
       $('bo-text').textContent = `正在充（${b.pct ?? '–'}%），充到后插着电保持 ${bo.hold} 分钟；拔电也会回到 75%–80%`;
     }
+    renderBoostCancelState();
   } else {
+    boostCancelPending = false;
     pick.target ??= s.boost_prefs.target;
     pick.hold ??= s.boost_prefs.hold;
     pick.maxh ??= s.boost_prefs.maxh;
     renderBoostControls();
   }
+}
+
+function renderBoostCancelState() {
+  $('b-boost-cancel').classList.toggle('hidden', boostCancelPending);
+  $('boost-cancel-confirm').classList.toggle('hidden', !boostCancelPending);
 }
 
 const BOOST_FIELDS = [
@@ -314,52 +337,63 @@ window.addEventListener('resize', syncExpandedByWidth);
 $('t-normal').onclick = () => {
   if (!S) return;
   if (S.mode.mode === 'normal') {
-    if (runDraft.active) {
-      runDraft.active = false;
-      runDraft.hours = null;
+    if (modeDraft.target !== null) {
+      modeDraft.target = null;
+      modeDraft.hours = null;
       renderModeSection();
     }
     return;
   }
-  runDraft.active = false;
-  runDraft.hours = null;
-  setMode('normal');
+  if (modeDraft.target !== 'normal') {
+    modeDraft.target = 'normal';
+    modeDraft.hours = null;
+    renderModeSection();
+  }
 };
 $('t-run').onclick = () => {
-  if (!S || S.mode.mode === 'run') return;
-  if (!runDraft.active) {
-    runDraft.active = true;
-    runDraft.hours = S.mode.hours ?? 12;
+  if (!S) return;
+  if (S.mode.mode === 'run') {
+    if (modeDraft.target === 'normal') {
+      modeDraft.target = null;
+      modeDraft.hours = null;
+      renderModeSection();
+    }
+    return;
+  }
+  if (modeDraft.target !== 'run') {
+    modeDraft.target = 'run';
+    modeDraft.hours = S.mode.hours ?? 12;
     renderModeSection();
   }
 };
 const onRunHoursSliderPick = e => {
   if (!S) return;
-  runDraft.active = true;
-  runDraft.hours = Number(e.target.value);
+  modeDraft.target = 'run';
+  modeDraft.hours = Number(e.target.value);
   renderModeSection();
 };
 $('r-hours').addEventListener('input', onRunHoursSliderPick);
 $('r-hours').addEventListener('pointerdown', e => {
   if (!S) return;
-  const curHours = runDraft.active && runDraft.hours != null ? runDraft.hours : S.mode.hours;
+  const curHours = modeDraft.target === 'run' && modeDraft.hours != null ? modeDraft.hours : S.mode.hours;
   if (curHours === 0) onRunHoursSliderPick(e);
 });
 $('b-run-cancel').onclick = () => {
-  runDraft.active = false;
-  runDraft.hours = null;
+  modeDraft.target = null;
+  modeDraft.hours = null;
   renderModeSection();
 };
 $('b-run-confirm').onclick = async () => {
   if (!S) return;
-  const hours = runDraft.hours ?? S.mode.hours ?? 12;
   const btn = $('b-run-confirm');
   btn.disabled = true;
   try {
-    const ok = await setMode('run', hours);
+    const ok = modeDraft.target === 'normal'
+      ? await setMode('normal')
+      : await setMode('run', modeDraft.hours ?? S.mode.hours ?? 12);
     if (ok) {
-      runDraft.active = false;
-      runDraft.hours = null;
+      modeDraft.target = null;
+      modeDraft.hours = null;
       renderModeSection();
     }
   } finally {
@@ -405,6 +439,28 @@ $('b-go').onclick = async () => {
     toast(err.message || '发起冲高失败');
   } finally {
     btn.disabled = false; btn.textContent = '开始冲高';
+  }
+  await refresh();
+};
+$('b-boost-cancel').onclick = () => {
+  boostCancelPending = true;
+  renderBoostCancelState();
+};
+$('b-boost-cancel-no').onclick = () => {
+  boostCancelPending = false;
+  renderBoostCancelState();
+};
+$('b-boost-cancel-yes').onclick = async () => {
+  const btn = $('b-boost-cancel-yes'); btn.disabled = true; btn.textContent = '正在回落…';
+  try {
+    const r = await api.cancel_boost();
+    toast(r.ok ? (r.msg || '已结束冲高，回到 75%–80%') : (r.msg || '结束冲高失败'));
+    if (r.ok) boostCancelPending = false;
+  } catch (err) {
+    toast(err.message || '结束冲高失败');
+  } finally {
+    btn.disabled = false; btn.textContent = '确认结束';
+    renderBoostCancelState();
   }
   await refresh();
 };

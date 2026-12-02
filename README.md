@@ -30,7 +30,8 @@
 - `pmctl status`：查看当前模式、系统电源设置、常驻状态与充电阈值状态（事件驱动下插电且电量不变时几小时不更新 EC 读数时间属正常现象）；
 - `pmctl mode normal` / `pmctl mode keep-running --hours 12`：切换模式；
 - `pmctl restore-original`：停用常驻并恢复 Windows 原始电源设置；
-- `pmctl boost 95 --hold-min 60 --max-hours 4`：发起单次临时冲高（`PowerManager.BatteryCharge.exe` 亦保留 `--status` 与 `--boost` 直接参数供管理员终端使用）。
+- `pmctl boost 95 --hold-min 60 --max-hours 4` / `pmctl boost cancel`：发起或提前取消单次临时冲高（`PowerManager.BatteryCharge.exe` 亦保留 `--status`、`--boost` 与 `--cancel-boost` 直接参数供管理员终端使用）；
+- `pmctl paths`：打印当前数据目录与各状态/日志文件路径。
 
 ---
 
@@ -45,12 +46,13 @@
 
 ## 核验与测试
 
-- **主程序单元测试**：`dotnet test PowerManager.sln`（覆盖状态转移、闹钟计算、日志摘要、`decide()` 与 WMI 编解码等核心纯函数）。
-- **接口与文档独立校验（`scripts/`）**：
+- **统一分层测试入口**：`python scripts/test_all.py --tier fast|ui|full`（按层级串联编译、xUnit 测试、文档追踪、UI 几何不变量矩阵、WebView2 宿主审计与实机端到端核验）。
+- **主程序单元测试**：`dotnet test PowerManager.sln`（覆盖状态转移、闹钟计算、日志摘要、`decide()`、WMI 编解码及 UI 视图格式化/RPC 桥接）。
+- **独立接口与专项校验（`scripts/`）**：
   - `python scripts/verify_power_boundaries.py check-s3`：核验系统 S0 / S3 睡眠支持状态；
-  - `python scripts/verify_wmi_readonly.py`：只读核验 `BatteryStatus` 与（管理员下）EC WMI 传感器读数；
+  - `python scripts/verify_wmi_readonly.py`：只读核验 `BatteryStatus` 与（管理员下）EC 传感器读数；
   - `python scripts/verify_doc_traceability.py`：校验需求文档与设计追踪矩阵的 100% 双向匹配；
-  - `python scripts/verify_ui_layout.py`：使用系统 Edge 无头模式校验 UI 各视口零垂直溢出与固有高度合理性；
+  - `python scripts/verify_ui_layout.py`：基于 C# 真实 `UiStateView` 快照与 Edge CDP 校验 6 视口 × 8 状态 + 交互状态机的几何不变量；
   - `python scripts/verify_e2e_runtime.py`：发布后实机端到端核验 `Agent` 优先级、`pmctl` 连通、`Battery-ChargeLimit` 真实落盘与零新增错误日志。
 
 ---

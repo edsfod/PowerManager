@@ -23,6 +23,16 @@
     <ProjectReference Include="..\..\src\PowerManager.Core\PowerManager.Core.csproj" />
     <ProjectReference Include="..\..\src\PowerManager.Platform\PowerManager.Platform.csproj" />
     <ProjectReference Include="..\..\src\PowerManager.Hardware.MateBook\PowerManager.Hardware.MateBook.csproj" />
+    <ProjectReference Include="..\..\src\PowerManager.Agent\PowerManager.Agent.csproj" />
+    <ProjectReference Include="..\..\src\PowerManager.BatteryCharge\PowerManager.BatteryCharge.csproj" />
+    <ProjectReference Include="..\..\src\PowerManager.Cli\PowerManager.Cli.csproj" />
+    <ProjectReference Include="..\..\src\PowerManager.UI\PowerManager.UI.csproj" />
   </ItemGroup>
+
+  <Target Name="RemoveUnusedWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

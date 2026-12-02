@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="PowerManager.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
   </ItemGroup>
 
@@ -21,7 +25,6 @@
   <ItemGroup>
     <EmbeddedResource Include="web\index.html" LogicalName="PowerManager.UI.web.index.html" />
     <EmbeddedResource Include="web\styles.css" LogicalName="PowerManager.UI.web.styles.css" />
-    <EmbeddedResource Include="web\mock.js" LogicalName="PowerManager.UI.web.mock.js" />
     <EmbeddedResource Include="web\app.js" LogicalName="PowerManager.UI.web.app.js" />
     <EmbeddedResource Include="Assets\icon.ico" LogicalName="PowerManager.UI.Assets.icon.ico" />
   </ItemGroup>

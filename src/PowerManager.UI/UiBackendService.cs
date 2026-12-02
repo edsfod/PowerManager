@@ -15,14 +15,34 @@ public sealed class UiBackendService
     private readonly string _pipeName;
     private readonly bool _dryRun;
     private readonly RotatingUtcLogger _errorLog;
+    private readonly Func<string, CancellationToken, Task<(bool Started, string? Error)>> _triggerTaskAsync;
+    private readonly TimeSpan _ecWaitTimeout;
+    private readonly int _connectTimeoutMs;
+    private readonly int _responseTimeoutMs;
     private int _statusFailure;
 
     public UiBackendService(AppPaths paths, string pipeName, bool dryRun)
+        : this(paths, pipeName, dryRun, triggerTaskAsync: null, ecWaitTimeout: null, connectTimeoutMs: null, responseTimeoutMs: null)
+    {
+    }
+
+    internal UiBackendService(
+        AppPaths paths,
+        string pipeName,
+        bool dryRun,
+        Func<string, CancellationToken, Task<(bool Started, string? Error)>>? triggerTaskAsync,
+        TimeSpan? ecWaitTimeout = null,
+        int? connectTimeoutMs = null,
+        int? responseTimeoutMs = null)
     {
         _paths = paths;
         _pipeName = pipeName;
         _dryRun = dryRun;
         _errorLog = new RotatingUtcLogger(paths.UiErrorLogPath);
+        _triggerTaskAsync = triggerTaskAsync ?? ScheduledTaskTrigger.TriggerTaskAsync;
+        _ecWaitTimeout = ecWaitTimeout ?? TimeSpan.FromSeconds(6.5);
+        _connectTimeoutMs = connectTimeoutMs ?? 2000;
+        _responseTimeoutMs = responseTimeoutMs ?? 5000;
     }
 
     public static string TranslateRevertReason(string? text) => UiStateFormatter.TranslateRevertReason(text);
@@ -54,9 +74,9 @@ public sealed class UiBackendService
             var resp = await AgentNamedPipeClient.SendAsync(
                 new AgentIpcRequest(AgentIpcCommand.GetStatus),
                 _pipeName,
-                timeoutMs: 2000,
+                timeoutMs: _connectTimeoutMs,
                 ct: ct,
-                responseTimeoutMs: 5000).ConfigureAwait(false);
+                responseTimeoutMs: _responseTimeoutMs).ConfigureAwait(false);
             if (resp.Ok)
             {
                 agentOnline = true;
@@ -132,7 +152,7 @@ public sealed class UiBackendService
             : new AgentIpcRequest(AgentIpcCommand.SetMode, AgentMode.Normal);
 
         async Task<AgentIpcResponse> SendModeAsync() => await AgentNamedPipeClient.SendAsync(
-            req, _pipeName, timeoutMs: 2000, ct: ct, responseTimeoutMs: 10000).ConfigureAwait(false);
+            req, _pipeName, timeoutMs: _connectTimeoutMs, ct: ct, responseTimeoutMs: Math.Max(_responseTimeoutMs, 1000)).ConfigureAwait(false);
 
         try
         {
@@ -204,6 +224,26 @@ public sealed class UiBackendService
     }
 
     /// <summary>
+    /// 在冲高进行中手动提前结束冲高，并立即回落至日常 75%–80% 充电阈值。
+    /// </summary>
+    public Task<UiActionResult> CancelBoostAsync(CancellationToken ct = default)
+    {
+        var ecReq = new EcTaskRequest(
+            Kind: EcTaskRequestKind.CancelBoost,
+            Reason: "ui-cancel-boost",
+            Boost: null,
+            CreatedAtUtc: DateTimeOffset.UtcNow);
+
+        return SubmitEcTaskRequestAsync(
+            ecReq,
+            writeErrPrefix: "写入取消冲高请求失败",
+            dryRunPrefix: "[dry-run] 已写入取消冲高请求",
+            taskErrSuffix: "：请以管理员身份运行一次 install.ps1，或查看 battery-charge\\error.log。",
+            successMsg: $"已结束冲高，充电区间回到 {PowerPolicy.DefaultChargeStartPercent}%–{PowerPolicy.DefaultChargeStopPercent}%",
+            ct);
+    }
+
+    /// <summary>
     /// 按需触发一次 Battery-ChargeLimit 刷新 EC 温度/功耗/阈值读数（零轮询，无 UAC）。
     /// </summary>
     public Task<UiActionResult> RefreshEcAsync(CancellationToken ct = default)
@@ -251,7 +291,7 @@ public sealed class UiBackendService
                 CreatedAtUtc: nowUtc);
             AtomicFileStore.WriteEcRequestAtomic(_paths, ecReq);
 
-            var (started, err) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.BatteryChargeTaskName, ct)
+            var (started, err) = await _triggerTaskAsync(IpcConstants.BatteryChargeTaskName, ct)
                 .ConfigureAwait(false);
             if (!started)
             {
@@ -290,7 +330,7 @@ public sealed class UiBackendService
             return new UiActionResult(false, "[dry-run] 已跳过触发生产计划任务 PowerManager-Agent。");
         }
 
-        var (started, err) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.AgentTaskName, ct)
+        var (started, err) = await _triggerTaskAsync(IpcConstants.AgentTaskName, ct)
             .ConfigureAwait(false);
         if (!started)
         {
@@ -363,7 +403,7 @@ public sealed class UiBackendService
             return new UiActionResult(true, $"{dryRunPrefix}：{Path.GetFileName(reqPath)}");
         }
 
-        var (started, triggerErr) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.BatteryChargeTaskName, ct)
+        var (started, triggerErr) = await _triggerTaskAsync(IpcConstants.BatteryChargeTaskName, ct)
             .ConfigureAwait(false);
         if (!started)
         {
@@ -377,11 +417,11 @@ public sealed class UiBackendService
             _paths.StateJsonPath,
             prevStateUpdatedUtc,
             prevStateWriteUtc,
-            TimeSpan.FromSeconds(6.5),
+            _ecWaitTimeout,
             ct).ConfigureAwait(false);
         if (!stateUpdated)
         {
-            _errorLog.TryWrite("WARN", $"EC task {ecReq.Kind} ({ecReq.Reason}) did not update state.json within 6.5s.");
+            _errorLog.TryWrite("WARN", $"EC task {ecReq.Kind} ({ecReq.Reason}) did not update state.json within {_ecWaitTimeout.TotalSeconds:0.#}s.");
             return new UiActionResult(
                 false,
                 "已触发硬件任务，但 6.5 秒内未收到新读数，请稍后按 F5 刷新或查看 battery-charge\\error.log。");

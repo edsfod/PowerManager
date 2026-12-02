@@ -33,6 +33,21 @@ internal sealed class AgentAlarmScheduler
         return false;
     }
 
+    public bool ShouldTriggerBoostTargetReached(bool acOnline, int batteryPercent)
+    {
+        ChargeStateSnapshot? state;
+        try
+        {
+            state = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(_paths.StateJsonPath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        return ChargeDecisionEngine.ShouldTriggerForTargetReached(state?.Boost, acOnline, batteryPercent);
+    }
+
     public bool IsBoostRevertDue(bool acOnline, DateTimeOffset nowUtc)
     {
         ChargeStateSnapshot? state;

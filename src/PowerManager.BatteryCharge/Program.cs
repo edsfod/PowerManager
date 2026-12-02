@@ -12,24 +12,39 @@ namespace PowerManager.BatteryCharge;
 
 public static class Program
 {
-    public static int Main(string[] args)
+    public static int Main(string[] args) =>
+        Execute(args, new MateBookChargeHardwareAdapter());
+
+    internal static int Execute(
+        string[] args,
+        IChargeHardwareAdapter adapter,
+        Func<(bool? AcOnline, int? Percent)>? osPowerProvider = null,
+        Func<DateTimeOffset>? utcNowProvider = null)
     {
+        var getOsPower = osPowerProvider ?? PowerSchemeInterop.GetOsPowerStatus;
+        var getUtcNow = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
+
         var paths = new AppPaths(AppPaths.ParseDataDirArg(args));
         bool statusOnly = HasFlag(args, "--status");
         bool dryRun = HasFlag(args, "--dry-run");
+        bool cliCancelBoost = HasFlag(args, "--cancel-boost");
         string? cliReason = GetOption(args, "--reason");
-
-        var adapter = new MateBookChargeHardwareAdapter();
 
         if (statusOnly)
         {
-            return PrintStatus(paths, adapter);
+            return PrintStatus(paths, adapter, getOsPower);
         }
 
         BoostRequest? cliBoost = null;
         if (TryParseBoostArgs(args, out cliBoost, out string? parseError) == false)
         {
             Console.Error.WriteLine($"参数错误：{parseError}");
+            return 1;
+        }
+
+        if (cliCancelBoost && cliBoost is not null)
+        {
+            Console.Error.WriteLine("参数错误：--cancel-boost 不能与 --boost 同时使用。");
             return 1;
         }
 
@@ -40,23 +55,22 @@ public static class Program
         try
         {
             paths.EnsureDirectoriesExist();
-            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+            DateTimeOffset nowUtc = getUtcNow();
 
             IReadOnlyList<EcTaskRequest> queuedRequests = dryRun
                 ? []
                 : AtomicFileStore.ConsumeEcRequests(paths, msg => ecLog.Warn(msg));
 
-            BoostRequest? effectiveBoostRequest = cliBoost
-                ?? queuedRequests.LastOrDefault(r => r.Kind == EcTaskRequestKind.Boost)?.Boost;
+            var (effectiveBoostRequest, effectiveCancelBoost) = ResolveEffectiveBoostAction(cliBoost, cliCancelBoost, queuedRequests);
 
             string runReason = cliReason
                 ?? queuedRequests.LastOrDefault()?.Reason
-                ?? (cliBoost is not null ? "CLI boost" : "scheduled");
+                ?? (cliCancelBoost ? "CLI cancel boost" : cliBoost is not null ? "CLI boost" : "scheduled");
 
             var prevState = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(paths.StateJsonPath);
             BoostState prevBoost = prevState?.Boost ?? BoostState.Inactive;
 
-            var (acOpt, pctOpt) = PowerSchemeInterop.GetOsPowerStatus();
+            var (acOpt, pctOpt) = getOsPower();
             bool acOnline = acOpt ?? false;
             int percent = pctOpt ?? 0;
 
@@ -65,7 +79,8 @@ public static class Program
                 acOnline,
                 percent,
                 nowUtc,
-                effectiveBoostRequest);
+                effectiveBoostRequest,
+                effectiveCancelBoost);
 
             if (dryRun)
             {
@@ -119,10 +134,10 @@ public static class Program
             WindowsBatteryTelemetry? winTelemetry = TryReadWindowsBattery(adapter);
 
             // EC 采集完成后重读 OS 供电状态与当前时间戳，避免采集期间插拔电造成 ac 与 chg 矛盾或时间戳陈旧
-            var (postAcOpt, postPctOpt) = PowerSchemeInterop.GetOsPowerStatus();
+            var (postAcOpt, postPctOpt) = getOsPower();
             bool snapshotAc = postAcOpt ?? acOnline;
             int snapshotPct = postPctOpt ?? percent;
-            DateTimeOffset snapshotUtc = DateTimeOffset.UtcNow;
+            DateTimeOffset snapshotUtc = getUtcNow();
 
             var snapshot = new ChargeStateSnapshot(
                 UpdatedAtUtc: snapshotUtc,
@@ -153,10 +168,10 @@ public static class Program
         }
     }
 
-    private static int PrintStatus(AppPaths paths, IChargeHardwareAdapter adapter)
+    private static int PrintStatus(AppPaths paths, IChargeHardwareAdapter adapter, Func<(bool? AcOnline, int? Percent)> getOsPower)
     {
         var state = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(paths.StateJsonPath);
-        var (acOnline, percent) = PowerSchemeInterop.GetOsPowerStatus();
+        var (acOnline, percent) = getOsPower();
         WindowsBatteryTelemetry? win = TryReadWindowsBattery(adapter);
 
         Console.WriteLine($"数据目录: {paths.DataDir}");
@@ -205,7 +220,33 @@ public static class Program
         }
     }
 
-    private static bool TryParseBoostArgs(string[] args, out BoostRequest? boost, out string? error)
+    internal static (BoostRequest? Boost, bool CancelBoost) ResolveEffectiveBoostAction(
+        BoostRequest? cliBoost,
+        bool cliCancelBoost,
+        IReadOnlyList<EcTaskRequest> queuedRequests)
+    {
+        if (cliCancelBoost)
+        {
+            return (null, true);
+        }
+
+        if (cliBoost is not null)
+        {
+            return (cliBoost, false);
+        }
+
+        EcTaskRequest? lastBoostOp = queuedRequests.LastOrDefault(
+            r => r.Kind is EcTaskRequestKind.Boost or EcTaskRequestKind.CancelBoost);
+
+        return lastBoostOp?.Kind switch
+        {
+            EcTaskRequestKind.CancelBoost => (null, true),
+            EcTaskRequestKind.Boost => (lastBoostOp.Boost, false),
+            _ => (null, false)
+        };
+    }
+
+    internal static bool TryParseBoostArgs(string[] args, out BoostRequest? boost, out string? error)
     {
         boost = null;
         error = null;

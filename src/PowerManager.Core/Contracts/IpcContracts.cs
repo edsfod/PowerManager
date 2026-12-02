@@ -36,7 +36,8 @@ public sealed record AgentIpcResponse(
 public enum EcTaskRequestKind
 {
     Trigger,
-    Boost
+    Boost,
+    CancelBoost
 }
 
 /// <summary>
@@ -71,7 +72,7 @@ public sealed record EcTaskRequest(
 
         if (Boost is not null)
         {
-            error = "kind=Trigger 时不得携带 boost 参数。";
+            error = $"kind={Kind} 时不得携带 boost 参数。";
             return false;
         }
 

@@ -123,4 +123,47 @@ public sealed class ChargeDecisionEngineTests
         Assert.True(atDeadline.Reverted);
         Assert.Equal(ChargeThresholds.Default, atDeadline.Target);
     }
+
+    [Theory]
+    [InlineData(96, 95, true, false, false)]
+    [InlineData(96, 96, true, false, true)]
+    [InlineData(97, 98, true, false, true)]
+    [InlineData(97, 98, true, true, false)]  // FullSinceUtc already recorded
+    [InlineData(97, 98, false, false, false)] // On battery
+    public void ShouldTriggerForTargetReached_HandlesNonMultipleOfFiveTargets(
+        int targetStop,
+        int currentPct,
+        bool acOnline,
+        bool alreadyFullSince,
+        bool expected)
+    {
+        var req = new BoostRequest(TargetStop: targetStop, HoldMinutes: 60, MaxHours: 4.0);
+        var boost = ChargeDecisionEngine.Decide(BoostState.Inactive, acOnline: true, batteryPercent: 80, T0, req).NextBoost;
+        if (alreadyFullSince)
+        {
+            boost = boost with { FullSinceUtc = T0.AddMinutes(10), ReachedTarget = true };
+        }
+
+        Assert.Equal(expected, ChargeDecisionEngine.ShouldTriggerForTargetReached(boost, acOnline, currentPct));
+        Assert.False(ChargeDecisionEngine.ShouldTriggerForTargetReached(BoostState.Inactive, acOnline: true, batteryPercent: 100));
+        Assert.False(ChargeDecisionEngine.ShouldTriggerForTargetReached(null, acOnline: true, batteryPercent: 100));
+    }
+
+    [Fact]
+    public void Decide_CancelBoost_RevertsActiveBoostImmediatelyAndNoOpsWhenInactive()
+    {
+        var req = new BoostRequest(TargetStop: 98, HoldMinutes: 60, MaxHours: 4.0);
+        var started = ChargeDecisionEngine.Decide(BoostState.Inactive, acOnline: true, batteryPercent: 82, T0, req).NextBoost;
+
+        var cancelled = ChargeDecisionEngine.Decide(started, acOnline: true, batteryPercent: 90, T0.AddMinutes(15), cancelBoost: true);
+        Assert.True(cancelled.Reverted);
+        Assert.False(cancelled.Started);
+        Assert.Equal(ChargeThresholds.Default, cancelled.Target);
+        Assert.False(cancelled.NextBoost.Active);
+        Assert.Contains("Manually cancelled by user", cancelled.NextBoost.LastReason);
+
+        var noop = ChargeDecisionEngine.Decide(BoostState.Inactive, acOnline: true, batteryPercent: 78, T0, cancelBoost: true);
+        Assert.False(noop.Reverted);
+        Assert.Equal(ChargeThresholds.Default, noop.Target);
+    }
 }

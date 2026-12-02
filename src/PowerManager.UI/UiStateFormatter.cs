@@ -146,6 +146,11 @@ internal static partial class UiStateFormatter
             return string.Empty;
         }
 
+        if (text.Contains("Manually cancelled by user", StringComparison.OrdinalIgnoreCase))
+        {
+            return "上次冲高已手动取消";
+        }
+
         var match = AutoRevertedRegex().Match(text);
         if (!match.Success)
         {
