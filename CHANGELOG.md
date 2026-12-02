@@ -4,6 +4,10 @@
 
 ---
 
+## v2.5.1 — 2026-12-02（开窗后台静默刷新 EC 读数）
+- **开窗自动刷新 EC 读数**：
+  - [MainForm.cs](src/PowerManager.UI/MainForm.cs) 与 [UiBackendService.cs](src/PowerManager.UI/UiBackendService.cs) 在每次打开界面时后台非阻塞触发一次 `ui-open` EC 刷新（10 秒内刚更新过或 `--dry-run`/`--smoke-test` 时跳过，不卡首屏、不弹多余提示），落盘后由 `state.json` `FileSystemWatcher` 自动同步更新“上次更新”时间与 4 项 EC 遥测，依然保持零周期轮询。
+
 ## v2.5.0 — 2026-12-02（实时无提权功率直读、EC 分级加速、跨进程接缝全量修补、竖版可读性优化与 v3 架构提案）
 - **实时状态刷新与非提权 `BatteryStatus` 直读**：
   - [MainForm.cs](src/PowerManager.UI/MainForm.cs) 同时订阅 `SystemEvents.PowerModeChanged`（插拔电/唤醒 250 ms 防抖刷新电源模式与实时 `BatteryStatus`）与 `battery-charge/state.json` 的 `FileSystemWatcher`（EC 任务落盘后 150 ms 防抖精确推送刷新），全程零轮询且彻底取代固定延迟猜测。

@@ -21,7 +21,8 @@
   - **宽屏联动与折叠按钮可见性**：手动拉宽窗口至 `>= 880px` 时，规则面板与下方 4 列遥测、同行冲高同步自动展开；拉窄至 `< 880px` 时自动收起。自由窗口下始终保留折叠按钮（点击可随时平滑收回到 `640px`），仅最大化态隐藏折叠按钮。
   - **禁止内容驱动窗口跳动**：不通过 `ResizeObserver` 在交互中改写窗口高度，窗口尺寸由用户控制。
 - **事件驱动状态刷新**：
-  - 除窗口启动、重新获焦（`focus`）、按 `F5` 及交互提交后刷新外，宿主同时监听 `SystemEvents.PowerModeChanged`（插拔电/唤醒后 250 ms 防抖刷新电源模式与非提权 `BatteryStatus` 实时充放电功率）与 `battery-charge/state.json` 的 `FileSystemWatcher`（EC 提权任务落盘后 150 ms 防抖精确推送刷新），全程零轮询且不依赖固定延迟猜测。
+  - 窗口首次打开时在后台非阻塞静默触发一次 EC 刷新（`ui-open`，不卡首屏；10 秒内刚刷新过或 `--dry-run`/`--smoke-test` 时跳过），随后由 `battery-charge/state.json` 的 `FileSystemWatcher`（150 ms 防抖）自动推送刷新至当前读数；
+  - 运行期间除重新获焦（`focus`）、按 `F5` 及交互提交后刷新外，宿主同时监听 `SystemEvents.PowerModeChanged`（插拔电/唤醒后 250 ms 防抖刷新电源模式与非提权 `BatteryStatus` 实时充放电功率）与 `state.json` 落盘事件，全程零轮询且不依赖固定延迟猜测。
 - **横向居中 + 纵向撑满 + 零滚动条**：
   - `html, body` 锁定 `height: 100%; overflow: hidden;`，`<main>` 设为 `height: 100%; margin: 0 auto;` 保持横向居中且纵向占满窗口，`.battery-card` 通过 `flex: 1` 与内部弹性分布平滑承接任意窗口高度，彻底消除上下黑边。
   - 根字号通过 `clamp()` 随视口宽高有界缩放，同时锁住最小字号与控件点击热区防止拥挤。

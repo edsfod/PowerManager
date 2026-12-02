@@ -223,6 +223,47 @@ public sealed class UiBackendService
             ct);
     }
 
+    /// <summary>
+    /// 打开界面时后台静默触发一次非阻塞 EC 刷新（不卡首屏；10 秒内刚刷新过或 dry-run 时跳过）。
+    /// 完成后由 MainForm 的 state.json FileSystemWatcher 自动推送前端刷新。
+    /// </summary>
+    public async Task TriggerBackgroundEcRefreshOnOpenAsync(CancellationToken ct = default)
+    {
+        if (_dryRun)
+        {
+            return;
+        }
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var prev = ReadJsonSafe<ChargeStateSnapshot>(_paths.StateJsonPath);
+        if (prev is not null && nowUtc >= prev.UpdatedAtUtc && (nowUtc - prev.UpdatedAtUtc) < TimeSpan.FromSeconds(10))
+        {
+            return;
+        }
+
+        try
+        {
+            _paths.EnsureDirectoriesExist();
+            var ecReq = new EcTaskRequest(
+                Kind: EcTaskRequestKind.Trigger,
+                Reason: "ui-open",
+                Boost: null,
+                CreatedAtUtc: nowUtc);
+            AtomicFileStore.WriteEcRequestAtomic(_paths, ecReq);
+
+            var (started, err) = await ScheduledTaskTrigger.TriggerTaskAsync(IpcConstants.BatteryChargeTaskName, ct)
+                .ConfigureAwait(false);
+            if (!started)
+            {
+                _errorLog.TryWrite("WARN", $"Background ui-open EC refresh trigger failed: {err}");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _errorLog.TryWrite("WARN", $"Background ui-open EC refresh failed: {ex.Message}");
+        }
+    }
+
     public UiActionResult OpenDataDir()
     {
         try

@@ -8,6 +8,7 @@ namespace PowerManager.UI;
 internal sealed class MainForm : Form
 {
     private readonly AppPaths _paths;
+    private readonly UiBackendService _backend;
     private readonly bool _debug;
     private readonly bool _smokeTest;
     private readonly bool _initialExpanded;
@@ -24,6 +25,7 @@ internal sealed class MainForm : Form
     public MainForm(AppPaths paths, UiBackendService backend, bool debug, bool smokeTest)
     {
         _paths = paths;
+        _backend = backend;
         _debug = debug;
         _smokeTest = smokeTest;
         _initialExpanded = backend.GetRulesExpandedPref();
@@ -231,6 +233,11 @@ internal sealed class MainForm : Form
             _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
             _webView.CoreWebView2.NavigationCompleted += (_, _) => PostWindowState();
             _webView.CoreWebView2.NavigateToString(EmbeddedWebAssets.BuildInlineHtml());
+
+            if (!_smokeTest)
+            {
+                _ = _backend.TriggerBackgroundEcRefreshOnOpenAsync();
+            }
 
             if (_smokeTest)
             {
