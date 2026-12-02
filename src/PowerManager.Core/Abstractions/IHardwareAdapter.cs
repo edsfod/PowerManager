@@ -15,8 +15,13 @@ public interface IChargeHardwareAdapter
     /// </summary>
     void WriteChargeThresholdsAndVerify(ChargeThresholds target);
 
-    /// <summary>读取当前 EC 传感器、功耗与电池 NTC 温度（原始值为 0 时 BatteryC 必须为 null）。</summary>
-    EcTelemetry ReadEcTelemetry();
+    /// <summary>
+    /// 读取当前 EC 传感器、功耗与电池 NTC 温度（原始值为 0 时 BatteryC 必须为 null）。
+    /// 可选传入已发现的有效传感器编号集合（跳过不存在的空传感器）与已验证阈值（避免重复读 03 11）。
+    /// </summary>
+    EcTelemetry ReadEcTelemetry(
+        IReadOnlyCollection<byte>? sensorIndices = null,
+        ChargeThresholds? knownThresholds = null);
 
     /// <summary>不提权读取 Windows 标准 WMI BatteryStatus 与满充容量。</summary>
     WindowsBatteryTelemetry? ReadWindowsBatteryTelemetry();

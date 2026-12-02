@@ -180,4 +180,86 @@ public sealed class PlatformStorageAndXmlTests
             if (File.Exists(tempIcon)) File.Delete(tempIcon);
         }
     }
+
+    [Fact]
+    public async Task AtomicFileStore_WaitForEcStateRefresh_WaitsUntilStateJsonUpdatesAfterRequestDeleted()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"pm-ecwait-{Guid.NewGuid():N}");
+        try
+        {
+            var paths = new AppPaths(tempRoot);
+            paths.EnsureDirectoriesExist();
+
+            var t0 = new DateTimeOffset(2026, 12, 2, 8, 0, 0, TimeSpan.Zero);
+            var initialSnapshot = new ChargeStateSnapshot(
+                UpdatedAtUtc: t0,
+                Ec: new EcTelemetry(true, 75, 80, [], 2, 0, 15, 34.0, new Dictionary<string, double>(), 55.0),
+                OsPower: new OsPowerSnapshot(false, 70),
+                Boost: BoostState.Inactive,
+                Target: [75, 80],
+                Win: null,
+                RunReason: "initial");
+            AtomicFileStore.WriteJsonAtomic(paths.StateJsonPath, initialSnapshot);
+            DateTime prevWriteUtc = File.GetLastWriteTimeUtc(paths.StateJsonPath);
+
+            string reqPath = AtomicFileStore.WriteEcRequestAtomic(
+                paths,
+                new EcTaskRequest(EcTaskRequestKind.Trigger, "ui-refresh", null, t0.AddSeconds(1)));
+
+            var waitTask = AtomicFileStore.WaitForEcStateRefreshAsync(
+                reqPath, paths.StateJsonPath, t0, prevWriteUtc, TimeSpan.FromSeconds(3));
+
+            // 模拟 BatteryCharge 入口先删除请求文件，但仍在读 EC、尚未写新 state.json
+            File.Delete(reqPath);
+            await Task.Delay(250);
+            Assert.False(waitTask.IsCompleted);
+
+            // 模拟 EC 采集完毕后原子写入新 state.json
+            var nextSnapshot = initialSnapshot with { UpdatedAtUtc = t0.AddSeconds(2), RunReason = "ui-refresh" };
+            AtomicFileStore.WriteJsonAtomic(paths.StateJsonPath, nextSnapshot);
+
+            bool updated = await waitTask;
+            Assert.True(updated);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AtomicFileStore_WaitForEcStateRefresh_ReturnsFalseOnTimeoutWhenStateStale()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"pm-ecwait-timeout-{Guid.NewGuid():N}");
+        try
+        {
+            var paths = new AppPaths(tempRoot);
+            paths.EnsureDirectoriesExist();
+
+            var t0 = new DateTimeOffset(2026, 12, 2, 8, 0, 0, TimeSpan.Zero);
+            var snapshot = new ChargeStateSnapshot(
+                UpdatedAtUtc: t0,
+                Ec: new EcTelemetry(true, 75, 80, [], 2, 0, 15, 34.0, new Dictionary<string, double>(), 55.0),
+                OsPower: new OsPowerSnapshot(false, 70),
+                Boost: BoostState.Inactive,
+                Target: [75, 80],
+                Win: null,
+                RunReason: "initial");
+            AtomicFileStore.WriteJsonAtomic(paths.StateJsonPath, snapshot);
+            DateTime prevWriteUtc = File.GetLastWriteTimeUtc(paths.StateJsonPath);
+
+            string reqPath = AtomicFileStore.WriteEcRequestAtomic(
+                paths,
+                new EcTaskRequest(EcTaskRequestKind.Trigger, "ui-refresh", null, t0.AddSeconds(1)));
+            File.Delete(reqPath);
+
+            bool updated = await AtomicFileStore.WaitForEcStateRefreshAsync(
+                reqPath, paths.StateJsonPath, t0, prevWriteUtc, TimeSpan.FromMilliseconds(250));
+            Assert.False(updated);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

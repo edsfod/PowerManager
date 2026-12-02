@@ -65,5 +65,6 @@
 | `docs/reference/` | 客观硬件/系统机制事实、接口字节契约、实验环境与复现出处 | 软件应当如何设计的处方性语句（如“因此任务必须用 S4U”） |
 | `docs/investigations/` | 带 ISO 日期前缀的一次性故障排查快照与未决线索 | 长期有效的通用规范或系统设计 |
 | [porting-guide.md](porting-guide.md) | 换新 Windows 设备时的硬件移植操作步骤（SOP） | 日常编码红线 |
-| [roadmap.md](roadmap.md) | 未排期的远期演进方向与架构前置条件 | 当前版本验收需求或已落地的实现细节 |
+| [roadmap.md](roadmap.md) | 未排期的远期演进方向与架构前置条件（简明索引） | 当前版本验收需求、已落地的实现细节或长篇详细设计 |
+| `docs/proposals/` | 尚未实施的大版本架构提案 / RFC（须标明 `Proposed / Draft` 状态、目标架构与迁移路径） | 冒充当前生效契约写入 `design.md`/`requirements.md` |
 | `docs/conventions.md` | 静态工程约束、测试规范与文档边界规则 | 一次性操作步骤 |

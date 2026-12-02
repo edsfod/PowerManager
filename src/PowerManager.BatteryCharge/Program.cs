@@ -81,13 +81,14 @@ public static class Program
             }
 
             // 写入前先读 03 11，仅在不一致或读数异常时写 03 10，写后必须读回 03 11 校验
-            ChargeThresholds? currentThresholds = adapter.ReadChargeThresholds();
-            if (currentThresholds is null || currentThresholds != decision.Target)
+            ChargeThresholds? verifiedThresholds = adapter.ReadChargeThresholds();
+            if (verifiedThresholds is null || verifiedThresholds != decision.Target)
             {
-                string beforeText = currentThresholds is null ? "INVALID" : $"{currentThresholds.Start}-{currentThresholds.Stop}";
+                string beforeText = verifiedThresholds is null ? "INVALID" : $"{verifiedThresholds.Start}-{verifiedThresholds.Stop}";
                 try
                 {
                     adapter.WriteChargeThresholdsAndVerify(decision.Target);
+                    verifiedThresholds = decision.Target;
                     ecLog.Info($"WRITE {decision.Target.Start}-{decision.Target.Stop} (was {beforeText}) reason=\"{runReason}\" decision=\"{decision.Reason}\"");
                 }
                 catch (EcThresholdMismatchException ex)
@@ -99,13 +100,34 @@ public static class Program
                 }
             }
 
-            EcTelemetry ecTelemetry = adapter.ReadEcTelemetry();
+            // 分级采样：首次全扫 0..15 自发现，常规只扫已知有效传感器，60 秒内高频刷新走快路径仅采最热前 2 路并合并慢变传感器
+            var (sensorsToProbe, isFastPath) = EcSensorSamplingPlanner.SelectSensorsToProbe(
+                prevState?.Ec.SensorsC,
+                prevState?.UpdatedAtUtc,
+                nowUtc,
+                MateBookWmiCodec.TempSensorCount);
+            EcTelemetry rawTelemetry = adapter.ReadEcTelemetry(sensorsToProbe, verifiedThresholds);
+            var (mergedSensors, mergedHottest) = EcSensorSamplingPlanner.MergeSensors(
+                rawTelemetry.SensorsC,
+                prevState?.Ec.SensorsC,
+                isFastPath);
+            EcTelemetry ecTelemetry = rawTelemetry with
+            {
+                SensorsC = mergedSensors,
+                HottestC = mergedHottest
+            };
             WindowsBatteryTelemetry? winTelemetry = TryReadWindowsBattery(adapter);
 
+            // EC 采集完成后重读 OS 供电状态与当前时间戳，避免采集期间插拔电造成 ac 与 chg 矛盾或时间戳陈旧
+            var (postAcOpt, postPctOpt) = PowerSchemeInterop.GetOsPowerStatus();
+            bool snapshotAc = postAcOpt ?? acOnline;
+            int snapshotPct = postPctOpt ?? percent;
+            DateTimeOffset snapshotUtc = DateTimeOffset.UtcNow;
+
             var snapshot = new ChargeStateSnapshot(
-                UpdatedAtUtc: nowUtc,
+                UpdatedAtUtc: snapshotUtc,
                 Ec: ecTelemetry,
-                OsPower: new OsPowerSnapshot(acOnline, percent),
+                OsPower: new OsPowerSnapshot(snapshotAc, snapshotPct),
                 Boost: decision.NextBoost,
                 Target: [decision.Target.Start, decision.Target.Stop],
                 Win: winTelemetry,
@@ -117,7 +139,7 @@ public static class Program
             string sysWText = ecTelemetry.SystemW.HasValue ? $"{ecTelemetry.SystemW.Value}W" : "N/A";
             string chgMaText = ecTelemetry.ChargeMa.HasValue ? $"{ecTelemetry.ChargeMa.Value}mA" : "N/A";
             historyLog.Info(
-                $"ac={(acOnline ? 1 : 0)} pct={percent}% hw={ecTelemetry.HwStart}-{ecTelemetry.HwStop} " +
+                $"ac={(snapshotAc ? 1 : 0)} pct={snapshotPct}% hw={ecTelemetry.HwStart}-{ecTelemetry.HwStop} " +
                 $"target={decision.Target.Start}-{decision.Target.Stop} boost={(decision.NextBoost.Active ? 1 : 0)} " +
                 $"bat={tempText} sys={sysWText} chg={chgMaText} reason=\"{runReason}\"");
 

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 EDGE_CANDIDATES = [
@@ -16,15 +17,15 @@ EDGE_CANDIDATES = [
 # (name, win_w, win_h, query, expect_toggle_visible, expect_expanded)
 # Note: headless Edge --window-size includes ~97px browser chrome.
 CASES: list[tuple[str, int, int, str, bool | None, bool | None]] = [
-    ("min-600x640-normal", 600, 737, "preset=normal&hideMockBar=1&audit=1", True, None),
-    ("min-600x640-draft", 600, 737, "preset=normal&draft=1&hideMockBar=1&audit=1", True, None),
-    ("compact-720x700-normal", 720, 797, "preset=normal&hideMockBar=1&audit=1", True, False),
-    ("compact-720x700-draft", 720, 797, "preset=normal&draft=1&hideMockBar=1&audit=1", True, False),
-    ("click-toggle-expand", 720, 797, "preset=normal&clickToggle=1&hideMockBar=1&audit=1", True, True),
-    ("drag-wide-900x700-auto", 920, 797, "preset=normal&hideMockBar=1&audit=1", True, True),
-    ("expanded-960x700-draft", 960, 797, "preset=normal&draft=1&expanded=1&hideMockBar=1&audit=1", True, True),
-    ("click-toggle-collapse", 960, 797, "preset=normal&expanded=1&clickToggle=1&hideMockBar=1&audit=1", True, False),
-    ("tall-720x900-normal", 720, 997, "preset=normal&hideMockBar=1&audit=1", True, None),
+    ("min-580x640-normal", 580, 737, "preset=normal&hideMockBar=1&audit=1", True, None),
+    ("min-580x640-draft", 580, 737, "preset=normal&draft=1&hideMockBar=1&audit=1", True, None),
+    ("compact-640x760-normal", 640, 857, "preset=normal&hideMockBar=1&audit=1", True, False),
+    ("compact-640x760-draft", 640, 857, "preset=normal&draft=1&hideMockBar=1&audit=1", True, False),
+    ("click-toggle-expand", 640, 857, "preset=normal&clickToggle=1&hideMockBar=1&audit=1", True, True),
+    ("drag-wide-920x760-auto", 920, 857, "preset=normal&hideMockBar=1&audit=1", True, True),
+    ("expanded-960x760-draft", 960, 857, "preset=normal&draft=1&expanded=1&hideMockBar=1&audit=1", True, True),
+    ("click-toggle-collapse", 960, 857, "preset=normal&expanded=1&clickToggle=1&hideMockBar=1&audit=1", True, False),
+    ("tall-640x900-normal", 640, 997, "preset=normal&hideMockBar=1&audit=1", True, None),
     ("max-1440x912-run", 1440, 1009, "preset=run&expanded=1&maximized=1&hideMockBar=1&audit=1", False, True),
     ("max-1920x1040-draft", 1920, 1137, "preset=normal&draft=1&expanded=1&maximized=1&hideMockBar=1&audit=1", False, True),
 ]
@@ -42,6 +43,7 @@ def find_edge() -> Path:
 
 def check_case(
     edge: Path,
+    profile_dir: Path,
     index_uri: str,
     name: str,
     width: int,
@@ -56,6 +58,11 @@ def check_case(
         "--headless=new",
         "--disable-gpu",
         "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-sync",
+        "--inprivate",
+        f"--user-data-dir={profile_dir}",
         f"--window-size={width},{height}",
         "--virtual-time-budget=2000",
         "--dump-dom",
@@ -111,11 +118,13 @@ def main() -> int:
     edge = find_edge()
     index_uri = index_path.as_uri()
     failed = 0
-    for case in CASES:
-        ok, line = check_case(edge, index_uri, *case)
-        print(line)
-        if not ok:
-            failed += 1
+    with tempfile.TemporaryDirectory(prefix="pm-edge-audit-") as tmp_dir:
+        profile_dir = Path(tmp_dir)
+        for case in CASES:
+            ok, line = check_case(edge, profile_dir, index_uri, *case)
+            print(line)
+            if not ok:
+                failed += 1
 
     if failed:
         print(f"FAILED: {failed}/{len(CASES)} UI layout checks failed.", file=sys.stderr)

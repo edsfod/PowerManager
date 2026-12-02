@@ -14,64 +14,86 @@ public sealed class MateBookChargeHardwareAdapter : IChargeHardwareAdapter
     private const string OemClassName = "OemWMIMethod";
     private const string OemMethodName = "OemWMIfun";
 
-    public ChargeThresholds? ReadChargeThresholds()
-    {
-        byte[] output = InvokeOemMethod(MateBookWmiCodec.BuildGetThresholds());
-        return MateBookWmiCodec.ParseThresholds(output);
-    }
+    public ChargeThresholds? ReadChargeThresholds() =>
+        WithOemInvoker(invoke => MateBookWmiCodec.ParseThresholds(invoke(MateBookWmiCodec.BuildGetThresholds())));
 
     /// <summary>
     /// 写入 03 10 充电阈值后强制再读 03 11 校验一致；读回不一致抛出 EcThresholdMismatchException。
     /// </summary>
     public void WriteChargeThresholdsAndVerify(ChargeThresholds target)
     {
-        byte[] setOutput = InvokeOemMethod(MateBookWmiCodec.BuildSetThresholds(target));
-        if (setOutput.Length == 0 || setOutput[0] != 0)
+        WithOemInvoker(invoke =>
         {
-            byte code = setOutput.Length > 0 ? setOutput[0] : (byte)0xFF;
-            throw new IOException($"EC 03 10 写入失败，状态码={code}。");
-        }
-
-        ChargeThresholds? readBack = ReadChargeThresholds();
-        if (readBack is null || readBack != target)
-        {
-            throw new EcThresholdMismatchException(target, readBack);
-        }
-    }
-
-    public EcTelemetry ReadEcTelemetry()
-    {
-        var sensors = new Dictionary<string, double>();
-        for (byte n = 0; n < MateBookWmiCodec.TempSensorCount; n++)
-        {
-            double? temp = MateBookWmiCodec.ParseTempSensorCelsius(InvokeOemMethod(MateBookWmiCodec.BuildGetTempSensor(n)));
-            if (temp.HasValue)
+            byte[] setOutput = invoke(MateBookWmiCodec.BuildSetThresholds(target));
+            if (setOutput.Length == 0 || setOutput[0] != 0)
             {
-                sensors[n.ToString()] = temp.Value;
+                byte code = setOutput.Length > 0 ? setOutput[0] : (byte)0xFF;
+                throw new IOException($"EC 03 10 写入失败，状态码={code}。");
             }
-        }
 
-        byte[] gbtt = InvokeOemMethod(MateBookWmiCodec.BuildGetThresholds());
-        byte[] gbcm = InvokeOemMethod(MateBookWmiCodec.BuildGetChargeMode());
-        byte[] gbac = InvokeOemMethod(MateBookWmiCodec.BuildGetResumeFlag());
-        byte[] chg = InvokeOemMethod(MateBookWmiCodec.BuildGetChargeCurrentMa());
-        byte[] sysp = InvokeOemMethod(MateBookWmiCodec.BuildGetSystemPower());
-        byte[] ntc = InvokeOemMethod(MateBookWmiCodec.BuildGetBatteryNtc());
+            ChargeThresholds? readBack = MateBookWmiCodec.ParseThresholds(invoke(MateBookWmiCodec.BuildGetThresholds()));
+            if (readBack is null || readBack != target)
+            {
+                throw new EcThresholdMismatchException(target, readBack);
+            }
 
-        ChargeThresholds? thresholds = MateBookWmiCodec.ParseThresholds(gbtt);
-
-        return new EcTelemetry(
-            HwOk: thresholds is not null,
-            HwStart: thresholds?.Start ?? (gbtt.Length > 1 ? gbtt[1] : null),
-            HwStop: thresholds?.Stop ?? (gbtt.Length > 2 ? gbtt[2] : null),
-            ChargeModeRaw: gbcm.Take(5).Select(b => (int)b).ToArray(),
-            ResumeFlagRaw: gbac.Length > 1 ? gbac[1] : null,
-            ChargeMa: MateBookWmiCodec.ParseUInt16LE(chg),
-            SystemW: sysp.Length > 1 && sysp[0] == 0 ? sysp[1] : null,
-            BatteryC: MateBookWmiCodec.ParseBatteryNtcCelsius(ntc),
-            SensorsC: sensors,
-            HottestC: sensors.Count > 0 ? sensors.Values.Max() : null);
+            return true;
+        });
     }
+
+    public EcTelemetry ReadEcTelemetry(
+        IReadOnlyCollection<byte>? sensorIndices = null,
+        ChargeThresholds? knownThresholds = null) =>
+        WithOemInvoker(invoke =>
+        {
+            var sensors = new Dictionary<string, double>();
+            if (sensorIndices is { Count: > 0 })
+            {
+                foreach (byte n in sensorIndices)
+                {
+                    if (n >= MateBookWmiCodec.TempSensorCount)
+                    {
+                        continue;
+                    }
+
+                    double? temp = MateBookWmiCodec.ParseTempSensorCelsius(invoke(MateBookWmiCodec.BuildGetTempSensor(n)));
+                    if (temp.HasValue)
+                    {
+                        sensors[n.ToString()] = temp.Value;
+                    }
+                }
+            }
+            else
+            {
+                for (byte n = 0; n < MateBookWmiCodec.TempSensorCount; n++)
+                {
+                    double? temp = MateBookWmiCodec.ParseTempSensorCelsius(invoke(MateBookWmiCodec.BuildGetTempSensor(n)));
+                    if (temp.HasValue)
+                    {
+                        sensors[n.ToString()] = temp.Value;
+                    }
+                }
+            }
+
+            byte[]? gbtt = knownThresholds is null ? invoke(MateBookWmiCodec.BuildGetThresholds()) : null;
+            byte[] chg = invoke(MateBookWmiCodec.BuildGetChargeCurrentMa());
+            byte[] sysp = invoke(MateBookWmiCodec.BuildGetSystemPower());
+            byte[] ntc = invoke(MateBookWmiCodec.BuildGetBatteryNtc());
+
+            ChargeThresholds? thresholds = knownThresholds ?? MateBookWmiCodec.ParseThresholds(gbtt!);
+
+            return new EcTelemetry(
+                HwOk: thresholds is not null,
+                HwStart: thresholds?.Start ?? (gbtt is { Length: > 1 } ? gbtt[1] : null),
+                HwStop: thresholds?.Stop ?? (gbtt is { Length: > 2 } ? gbtt[2] : null),
+                ChargeModeRaw: null,
+                ResumeFlagRaw: null,
+                ChargeMa: MateBookWmiCodec.ParseUInt16LE(chg),
+                SystemW: sysp.Length > 1 && sysp[0] == 0 ? sysp[1] : null,
+                BatteryC: MateBookWmiCodec.ParseBatteryNtcCelsius(ntc),
+                SensorsC: sensors,
+                HottestC: sensors.Count > 0 ? sensors.Values.Max() : null);
+        });
 
     public WindowsBatteryTelemetry? ReadWindowsBatteryTelemetry()
     {
@@ -129,7 +151,7 @@ public sealed class MateBookChargeHardwareAdapter : IChargeHardwareAdapter
             FullMwh: fullMwh);
     }
 
-    private static byte[] InvokeOemMethod(byte[] input64)
+    private static T WithOemInvoker<T>(Func<Func<byte[], byte[]>, T> action)
     {
         var scope = new ManagementScope(WmiNamespace);
         scope.Connect();
@@ -139,17 +161,14 @@ public sealed class MateBookChargeHardwareAdapter : IChargeHardwareAdapter
         foreach (ManagementObject instance in instances)
         {
             using (instance)
+            using (ManagementBaseObject inParams = instance.GetMethodParameters(OemMethodName))
             {
-                using ManagementBaseObject inParams = instance.GetMethodParameters(OemMethodName);
-                inParams["u8Input"] = input64;
-
-                using ManagementBaseObject outParams = instance.InvokeMethod(OemMethodName, inParams, null);
-                if (outParams["u8Output"] is byte[] bytes)
+                return action(input64 =>
                 {
-                    return bytes;
-                }
-
-                return [];
+                    inParams["u8Input"] = input64;
+                    using ManagementBaseObject outParams = instance.InvokeMethod(OemMethodName, inParams, null);
+                    return outParams["u8Output"] is byte[] bytes ? bytes : [];
+                });
             }
         }
 

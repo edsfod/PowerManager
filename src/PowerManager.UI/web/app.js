@@ -29,7 +29,7 @@ if (hasWebViewHost) {
   window.chrome.webview.addEventListener('message', ev => {
     const msg = ev.data;
     if (!msg) return;
-    if (msg.event === 'focus') {
+    if (msg.event === 'focus' || msg.event === 'power_changed') {
       refresh();
       return;
     }
@@ -259,9 +259,12 @@ for (const f of BOOST_FIELDS) {
 }
 
 let firstLoaded = false;
+let refreshSeq = 0;
 async function refresh() {
+  const seq = ++refreshSeq;
   try {
     const state = await api.get_state();
+    if (seq < refreshSeq) return;
     if (!firstLoaded && state.rules_expanded) {
       setExpandedUI(true);
     }
@@ -271,7 +274,7 @@ async function refresh() {
       await api.smoke_ready();
     }
   } catch (err) {
-    toast(err.message || '读取状态失败');
+    if (seq === refreshSeq) toast(err.message || '读取状态失败');
   }
 }
 

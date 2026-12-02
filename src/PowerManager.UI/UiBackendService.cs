@@ -43,6 +43,8 @@ public sealed class UiBackendService
         var nowUtc = DateTimeOffset.UtcNow;
         var prefs = LoadPrefs();
 
+        var liveWinTask = Task.Run(WindowsBatteryWmiReader.TryRead, ct);
+
         bool agentOnline = false;
         bool agentBusy = false;
         bool forcedSleep = false;
@@ -78,9 +80,19 @@ public sealed class UiBackendService
 
         modeState ??= ReadJsonSafe<ModeState>(_paths.ModeJsonPath) ?? ModeState.CreateNormal(nowUtc);
 
+        WindowsBatteryTelemetry? liveWin = null;
+        try
+        {
+            liveWin = await liveWinTask.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 非提权 BatteryStatus 读取失败或超时时自动降级回 state.json 缓存
+        }
+
         var (osAc, osPct) = PowerSchemeInterop.GetOsPowerStatus();
         var state = ReadJsonSafe<ChargeStateSnapshot>(_paths.StateJsonPath);
-        bool acOnline = osAc ?? state?.OsPower.AcOnline ?? false;
+        bool acOnline = osAc ?? liveWin?.Online ?? state?.OsPower.AcOnline ?? false;
         int? pct = osPct ?? state?.OsPower.Percent;
 
         var powerModeView = new UiPowerModeView(
@@ -95,7 +107,7 @@ public sealed class UiBackendService
             DataDir: _paths.DataDir,
             Mode: UiStateFormatter.BuildModeView(modeState, prefs.Hours, nowUtc),
             PowerMode: powerModeView,
-            Battery: UiStateFormatter.BuildBatteryView(acOnline, pct, state, nowUtc),
+            Battery: UiStateFormatter.BuildBatteryView(acOnline, pct, state, nowUtc, liveWin),
             Boost: UiStateFormatter.BuildBoostView(state?.Boost, nowUtc),
             BoostPrefs: UiStateFormatter.BuildBoostPrefsView(prefs),
             AgentBusy: agentBusy);
@@ -289,6 +301,11 @@ public sealed class UiBackendService
         string? successMsg,
         CancellationToken ct)
     {
+        DateTimeOffset? prevStateUpdatedUtc = ReadJsonSafe<ChargeStateSnapshot>(_paths.StateJsonPath)?.UpdatedAtUtc;
+        DateTime? prevStateWriteUtc = File.Exists(_paths.StateJsonPath)
+            ? File.GetLastWriteTimeUtc(_paths.StateJsonPath)
+            : null;
+
         string reqPath;
         try
         {
@@ -314,23 +331,22 @@ public sealed class UiBackendService
                 $"计划任务 {IpcConstants.BatteryChargeTaskName} 没有响应（{triggerErr ?? "未知错误"}）{taskErrSuffix}");
         }
 
-        await WaitForRequestConsumedAsync(reqPath, ct).ConfigureAwait(false);
-        return new UiActionResult(true, successMsg);
-    }
-
-    private static async Task WaitForRequestConsumedAsync(string reqPath, CancellationToken ct)
-    {
-        for (int i = 0; i < 25; i++)
+        bool stateUpdated = await AtomicFileStore.WaitForEcStateRefreshAsync(
+            reqPath,
+            _paths.StateJsonPath,
+            prevStateUpdatedUtc,
+            prevStateWriteUtc,
+            TimeSpan.FromSeconds(6.5),
+            ct).ConfigureAwait(false);
+        if (!stateUpdated)
         {
-            if (!File.Exists(reqPath))
-            {
-                // 给 state.json 原子落盘留极短缓冲
-                await Task.Delay(120, ct).ConfigureAwait(false);
-                break;
-            }
-
-            await Task.Delay(100, ct).ConfigureAwait(false);
+            _errorLog.TryWrite("WARN", $"EC task {ecReq.Kind} ({ecReq.Reason}) did not update state.json within 6.5s.");
+            return new UiActionResult(
+                false,
+                "已触发硬件任务，但 6.5 秒内未收到新读数，请稍后按 F5 刷新或查看 battery-charge\\error.log。");
         }
+
+        return new UiActionResult(true, successMsg);
     }
 
     private UiPrefs LoadPrefs() => ReadJsonSafe<UiPrefs>(_paths.PrefsJsonPath) ?? new UiPrefs();

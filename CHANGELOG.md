@@ -4,6 +4,22 @@
 
 ---
 
+## v2.5.0 — 2026-12-02（实时无提权功率直读、EC 分级加速、跨进程接缝全量修补、竖版可读性优化与 v3 架构提案）
+- **实时状态刷新与非提权 `BatteryStatus` 直读**：
+  - [MainForm.cs](src/PowerManager.UI/MainForm.cs) 同时订阅 `SystemEvents.PowerModeChanged`（插拔电/唤醒 250 ms 防抖刷新电源模式与实时 `BatteryStatus`）与 `battery-charge/state.json` 的 `FileSystemWatcher`（EC 任务落盘后 150 ms 防抖精确推送刷新），全程零轮询且彻底取代固定延迟猜测。
+  - 新增 [WindowsBatteryWmiReader.cs](src/PowerManager.Platform/Win32/WindowsBatteryWmiReader.cs)，在普通用户权限下直读 Windows 标准 `root\wmi:BatteryStatus` 实时充/放电功率（~46 ms，配 2 秒超时降级），[UiBackendService.cs](src/PowerManager.UI/UiBackendService.cs) 与 [pmctl](src/PowerManager.Cli/Program.cs) 并行直读实时功率，`state.json.win` 退居兜底备份。
+- **跨进程文件接缝与竞态全量修复**：
+  - [AtomicFileStore.cs](src/PowerManager.Platform/Storage/AtomicFileStore.cs) 新增 `WaitForEcStateRefreshAsync`（附 2 项回归单测）：等待请求文件已删除**且** `state.json` 的 `UpdatedAtUtc` 晚于触发前快照后再返回（超时 6.5 秒明确报失败，不再弹出假成功），根治点击“刷新读数”与“开始冲高”慢一拍的竞态。
+  - [AgentController.cs](src/PowerManager.Agent/AgentController.cs) 与 [AgentAlarmScheduler.cs](src/PowerManager.Agent/AgentAlarmScheduler.cs) 新增事件驱动 `FileSystemWatcher` 监听 `state.json` 变更，在 UI 发起冲高、到达目标写入 `FullSinceUtc` 或回落完毕后立即重算单一 Waitable Timer，并为到期回落触发增加 15 秒防重入冷却。
+  - [UiStateFormatter.cs](src/PowerManager.UI/UiStateFormatter.cs) 在实时拔电态将充电电流归零并收紧慢充判定条件，消除拔电后残留旧 `ChargeMa` 造成的“充电电流飙升”错觉与误报；[app.js](src/PowerManager.UI/web/app.js) 为 `refresh()` 增加单调 `refreshSeq` 代际号防止并发刷新乱序覆盖；[BatteryCharge/Program.cs](src/PowerManager.BatteryCharge/Program.cs) 在 EC 采集完成后重读 OS 供电状态与当前时间戳再落盘。
+- **EC WMI 采集三级剪枝与复用加速**：
+  - 新增 [EcSensorSamplingPlanner.cs](src/PowerManager.Core/Logic/EcSensorSamplingPlanner.cs)（附 5 项单测，单元测试总数增至 102 项）：首次全扫 `0..15` 自发现有效传感器、常规仅扫有效集合（23 → 10 次）、`≤ 60 秒` 高频连续刷新走快路径仅扫最热前 2 路并合并慢变缓存（降至 6 次，降幅 74%）；[MateBookChargeHardwareAdapter.cs](src/PowerManager.Hardware.MateBook/MateBookChargeHardwareAdapter.cs) 复用单条 WMI 实例及入参对象，并移除重复 `03 11` 与未消费调试寄存器。
+- **默认竖版窗口与字号舒适度优化**：
+  - [WindowWidthAnimator.cs](src/PowerManager.UI/WindowWidthAnimator.cs) 将默认紧凑尺寸由 `720 × 740` 调为更修长的 **`640 × 800`**（最小尺寸 `580 × 680`，展开仍为 `960px`），[styles.css](src/PowerManager.UI/web/styles.css) 放大默认根字号与次级标签可读性（`1rem ≈ 13.4px`），[verify_ui_layout.py](scripts/verify_ui_layout.py) 11 项零滚动条与全高贴底校验全部通过。
+- **文档体系拓展与实机端到端门禁（v2 对齐 + v3 蓝图解耦）**：
+  - 新增 [verify_e2e_runtime.py](scripts/verify_e2e_runtime.py) 实机端到端验收脚本（校验 `Agent` `AboveNormal` 优先级、`pmctl` 连通性、`Battery-ChargeLimit` 真实消费请求与 `state.json` 落盘耗时、三份错误日志零新增，失败时自动转储 `TaskScheduler/Operational` 事件），并同步更新 [docs/testing.md](docs/testing.md)；修复 [verify_ui_layout.py](scripts/verify_ui_layout.py) 复用宿主 Edge 用户目录导致无头测试触发 Windows `4625` 凭据探测与账户临时锁定的问题（改为隔离临时 `--user-data-dir` + `--inprivate` + `--disable-sync`）。
+  - 在 [docs/conventions.md](docs/conventions.md) §五与 [README.md](README.md) 正式确立 `docs/proposals/` 提案目录边界，并新增 [docs/proposals/v3-single-exe-and-hardware-service.md](docs/proposals/v3-single-exe-and-hardware-service.md) 沉淀未来 v3 单 EXE 模块化单体、提权 Hardware Service Broker 与秒级实时折线图的完整架构蓝图。
+
 ## v2.4.0 — 2026-12-02（高负载常驻稳定性与诊断日志、UI 全高零滚动条重构与测试文档）
 - **高负载常驻可用性（`NFR-05`）**：
   - [install.ps1](install.ps1) 为 `PowerManager-Agent` 与 `Battery-ChargeLimit` 计划任务显式设置 `<Priority>3</Priority>`（`AboveNormal`，取代默认 `BelowNormal`），`AgentController` 启动时校验并记录 `AboveNormal` 进程优先级，避免 CPU 满载跑实验时被普通优先级任务饿死。

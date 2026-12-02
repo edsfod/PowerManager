@@ -32,6 +32,8 @@ public sealed class AgentController : IDisposable
     private readonly AgentSystemActions _actions;
     private readonly AgentAlarmScheduler _scheduler;
     private readonly WakeSummaryCoordinator _wakeSummary;
+    private readonly FileSystemWatcher _stateWatcher;
+    private int _stateFileDirty;
 
     private ModeState _modeState;
     private bool _acOnline;
@@ -43,6 +45,7 @@ public sealed class AgentController : IDisposable
     private DateTimeOffset? _normalLidSleepDueUtc;
     private DateTimeOffset? _commuteTempCheckDueUtc;
     private DateTimeOffset? _commuteTempReadDueUtc;
+    private DateTimeOffset? _boostRevertCooldownUntilUtc;
 
     public AgentController(AppPaths paths, string pipeName, bool dryRun)
     {
@@ -65,6 +68,29 @@ public sealed class AgentController : IDisposable
         _wakeSummary = new WakeSummaryCoordinator(_log, _errorLog, _actions.SendToastSafe, _cts.Token);
         _pipeServer = new AgentNamedPipeServer(EnqueueIpcAsync, _pipeName, message => _errorLog.TryWrite("WARN", message));
         _window.SystemEventReceived += OnSystemEvent;
+
+        // 纯事件驱动监听 state.json 变更（UI 发起冲高、到达目标电量写入 FullSinceUtc 或回落完成后立即重算单一 Waitable Timer）
+        _stateWatcher = new FileSystemWatcher(_paths.BatteryChargeDir, "state.json")
+        {
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime
+        };
+        _stateWatcher.Changed += OnStateFileChanged;
+        _stateWatcher.Created += OnStateFileChanged;
+        _stateWatcher.Renamed += OnStateFileChanged;
+        _stateWatcher.EnableRaisingEvents = true;
+    }
+
+    private void OnStateFileChanged(object sender, FileSystemEventArgs e)
+    {
+        Interlocked.Exchange(ref _stateFileDirty, 1);
+        try
+        {
+            _ipcSignal.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 关闭阶段忽略
+        }
     }
 
     public void Run()
@@ -147,7 +173,7 @@ public sealed class AgentController : IDisposable
             PendingIpcItem item;
             lock (_ipcQueue)
             {
-                if (_ipcQueue.First is not { } first) return;
+                if (_ipcQueue.First is not { } first) break;
                 item = first.Value;
                 _ipcQueue.RemoveFirst();
             }
@@ -167,6 +193,11 @@ public sealed class AgentController : IDisposable
                 _errorLog.TryWrite("ERROR", $"IPC {item.Request.Command}: {ex}");
                 item.Completion.TrySetResult(new AgentIpcResponse(false, ex.Message));
             }
+        }
+
+        if (Interlocked.Exchange(ref _stateFileDirty, 0) != 0)
+        {
+            RecomputeAndArmTimer(DateTimeOffset.UtcNow);
         }
     }
 
@@ -401,9 +432,11 @@ public sealed class AgentController : IDisposable
             // 4. 主动睡眠每 1 分钟检查与 2 分钟休眠兜底（SLP-10）
             ProcessForcedSleepTick(nowUtc);
 
-            // 5. 检查冲高回落到期时间点，主动唤醒 EC 任务执行回落（CHG-02）
-            if (_scheduler.IsBoostRevertDue(_acOnline, nowUtc))
+            // 5. 检查冲高回落到期时间点，主动唤醒 EC 任务执行回落（CHG-02；15 秒冷却防落盘前每秒重入）
+            if ((_boostRevertCooldownUntilUtc is null || nowUtc >= _boostRevertCooldownUntilUtc.Value)
+                && _scheduler.IsBoostRevertDue(_acOnline, nowUtc))
             {
+                _boostRevertCooldownUntilUtc = nowUtc.AddSeconds(15);
                 _actions.TriggerEcTask("冲高到期回落检查", nowUtc);
             }
 
@@ -496,7 +529,8 @@ public sealed class AgentController : IDisposable
             _commuteTempCheckDueUtc,
             _commuteTempReadDueUtc,
             _forcedSleep is not null,
-            nowUtc);
+            nowUtc,
+            _boostRevertCooldownUntilUtc);
 
     private void EnterForcedSleep(string note, DateTimeOffset nowUtc)
     {
@@ -554,6 +588,7 @@ public sealed class AgentController : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
+        _stateWatcher.Dispose();
         _pipeServer.Dispose();
         _window.Dispose();
         _timer.Dispose();

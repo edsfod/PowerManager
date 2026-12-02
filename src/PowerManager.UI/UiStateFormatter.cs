@@ -45,10 +45,15 @@ internal static partial class UiStateFormatter
         return new UiModeView("normal", resolvedHours, null, null, null);
     }
 
-    public static UiBatteryView BuildBatteryView(bool acOnline, int? pct, ChargeStateSnapshot? state, DateTimeOffset nowUtc)
+    public static UiBatteryView BuildBatteryView(
+        bool acOnline,
+        int? pct,
+        ChargeStateSnapshot? state,
+        DateTimeOffset nowUtc,
+        WindowsBatteryTelemetry? liveWin = null)
     {
         var ec = state?.Ec;
-        var win = state?.Win;
+        var win = liveWin ?? state?.Win;
         var boost = state?.Boost;
 
         int[] band = state?.Target is { Length: 2 } t
@@ -62,8 +67,8 @@ internal static partial class UiStateFormatter
 
         bool slow = acOnline
             && win is { Charging: true }
-            && ec?.ChargeMa is not null
-            && ec.ChargeMa.Value < LowChargeMaThreshold
+            && state?.OsPower.AcOnline == true
+            && ec?.ChargeMa is > 0 and < LowChargeMaThreshold
             && pct is not null
             && pct.Value < band[1] - 1;
 
@@ -78,6 +83,10 @@ internal static partial class UiStateFormatter
             ? string.Empty
             : TranslateRevertReason(boost?.LastReason);
 
+        int? chargeMa = acOnline
+            ? ec?.ChargeMa
+            : (ec?.ChargeMa is not null ? 0 : null);
+
         return new UiBatteryView(
             Pct: pct,
             Ac: acOnline,
@@ -86,7 +95,7 @@ internal static partial class UiStateFormatter
             Hw: hw,
             Temp: ec?.BatteryC,
             SystemW: ec?.SystemW,
-            ChargeMa: ec?.ChargeMa,
+            ChargeMa: chargeMa,
             Hottest: ec?.HottestC,
             ReadAt: readAt,
             ReadAgeMinutes: readAgeMinutes,

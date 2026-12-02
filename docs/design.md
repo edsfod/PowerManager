@@ -30,7 +30,7 @@
 - **高负载防饿死与主循环去阻塞（`NFR-05`、`NFR-06`）**：计划任务以 `<Priority>3</Priority>`（`AboveNormal`）启动且进程启动后再次校验 `AboveNormal`；Win32 消息循环单批最多处理 32 条消息防止电源广播洪峰饿死 IPC；`TriggerEcTask` 在后台线程异步执行 `schtasks.exe`（5 秒超时后终止子进程），绝不阻塞主消息循环；`Program.cs` 注册 `AppDomain.UnhandledException` 与 `TaskScheduler.UnobservedTaskException` 兜底落盘。
 - **UI 切换请求**：接收界面发起的模式切换请求并应用新模式（`SLP-01`、`SLP-02`）；“保持运行”到期自动切回普通模式时同步弹出 Toast 通知提示。
 
-所有定时任务（普通合盖 1 分钟、保持运行到期、冲高保持满、冲高最长兜底、拔电 10 分钟回落、通勤每 3 分钟查温度、主动睡眠每 1 分钟检查与 2 分钟休眠兜底）统一由**单一不唤醒电脑的 Waitable Timer** 驱动，设至最早到期时刻，系统冻结醒来后按墙上时间重算；若定时器触发晚于目标墙上时间 > 30 秒，即判定系统刚经历冻结/睡眠。
+所有定时任务（普通合盖 1 分钟、保持运行到期、冲高保持满、冲高最长兜底、拔电 10 分钟回落、通勤每 3 分钟查温度、主动睡眠每 1 分钟检查与 2 分钟休眠兜底）统一由**单一不唤醒电脑的 Waitable Timer** 驱动，设至最早到期时刻，系统冻结醒来后按墙上时间重算；同时通过 `FileSystemWatcher` 事件驱动监听 `state.json` 变更（零轮询），在冲高启动、到达目标写入 `FullSinceUtc` 或回落完成后立即重算闹钟（并对到期回落触发加 15 秒冷却防落盘前重入）。若定时器触发晚于目标墙上时间 > 30 秒，即判定系统刚经历冻结/睡眠。
 
 ### 2. 双模式策略与系统 API 契约
 
@@ -59,7 +59,7 @@
 ## 三、 本机硬件适配层（MateBook 14 2024 专用）
 
 - **抽象接口边界**：硬件适配层仅向上层暴露语义化读取/控制能力（读写启停充电阈值、读取电池 NTC 温度及传感器/功耗状态），上层不感知具体 WMI 指令。
-- **WMI/COM 实现**：通过进程内 WMI/COM（`System.Management` / COM，见 [ADR-0005](adr/0005-choose-csharp-framework-dependent.md)）调用 `root\wmi:OemWMIMethod.OemWMIfun` 执行 `03 10`（写阈值）、`03 11`（读阈值）、`02 0C 15`（电池 NTC 温度）等指令（完整字节契约见 [wmi-ec-interface.md](reference/wmi-ec-interface.md)）；读取 `BatteryStatus` 不提权，写阈值由提权计划任务执行。
+- **WMI/COM 实现**：通过进程内 WMI/COM（`System.Management` / COM，见 [ADR-0005](adr/0005-choose-csharp-framework-dependent.md)）复用单条 `OemWMIMethod` 实例及方法入参对象调用 `root\wmi:OemWMIMethod.OemWMIfun` 执行 `03 10`（写阈值）、`03 11`（读阈值）、`02 0C 15`（电池 NTC 温度）等指令（完整字节契约见 [wmi-ec-interface.md](reference/wmi-ec-interface.md)）；`EcSensorSamplingPlanner` 按三级策略采样（首次全扫 `0..15` 自发现有效编号、常规仅扫有效集合、`≤ 60 秒` 连续高频刷新走快路径仅扫最热前 2 路并合并慢变缓存），同时复用已校验阈值以压缩 WMI 往返次数；读取 `BatteryStatus` 不提权，写阈值由提权计划任务执行。
 - **阈值与冲高决策（[ADR-0003](adr/0003-rejection-of-adaptive-charge.md)）**：日常基准固定为常量 `75%–80%`（不暴露永久修改入口，`CHG-01`）。每次写入前先读 `03 11`，仅在读数与目标不一致或读数异常时执行 `03 10` 写入，写后必须重新读 `03 11` 校验读回一致并记入 `ec.log`（读回不一致须记 `MISMATCH` 并报错退出）。临时冲高期间写为 `(上限-5)%–上限%`；其中 `reached_target` 标志一旦达标即不可逆，而 `full_since` 为**连续**达标插电计时（插电期间电量跌破目标或拔电即清零重计）；满足“达标且插电连续保持满设定分钟”、“达标后拔电”、“未达标拔电满 10 分钟”或“超过最长兜底小时数”任一条件即自动写回 `75%–80%`（`CHG-02`）。
 - **重启复位应对**：因重启后 EC 阈值会复位为 `95–100`，`Battery-ChargeLimit` 任务采用 **S4U** 登录方式（无需用户登录即可运行）并绑定开机与唤醒触发器（`CHG-01`）。
 
@@ -70,11 +70,11 @@
 本节定义 `ui` 与 `pmctl` 的**进程边界与跨进程通信契约**；前端信息架构、窗口尺寸策略、草稿状态机与布局验收门禁见 [ui-design.md](ui-design.md)：
 
 - **界面宿主与标识**：`PowerManager.UI.exe` 通过 `Microsoft.Web.WebView2` 加载内嵌静态前端（用户数据目录隔离于 `<DataDir>/ui/webview2/`）；启动时设置 `AppUserModelID = "PowerManager"` 并以按管道名隔离的单实例 `Mutex`（`Local\PowerManager.UI.<pipeName>`）防止重复多开（重复启动激活已有窗口）；支持 `--debug`、`--data-dir`、`--pipe-name`、`--dry-run` 与 `--smoke-test` 参数。
-- **前端桥接契约**：宿主与前端通过 WebView2 JSON-RPC 通信（前端 `{ id, method, params }` ↔ 宿主 `{ id, result, error }`），宿主在窗口激活与窗口态变化时分别推送 `{ event: "focus" }` 与 `{ event: "window_state", maximized }`。桥接方法共 9 项：`get_state`（返回 `UiStateView`，含 `agent` 与 `agent_busy`）、`set_mode`（`mode`, `hours`）、`boost`（`target`, `hold`, `maxh`）、`refresh_ec`、`open_data_dir`、`start_agent`、`set_expanded`（`expanded`）、`close_window`、`smoke_ready`（其余操作返回 `UiActionResult { ok, msg? }`）。
-- **状态读取**：界面与 `pmctl` 只读展示 `<DataDir>/agent/mode.json`、`<DataDir>/battery-charge/state.json`，以及非提权的当前电源模式（`powrprof`）与标准 `BatteryStatus`；界面用户偏好保存于 `<DataDir>/ui/prefs.json`。
+- **前端桥接契约**：宿主与前端通过 WebView2 JSON-RPC 通信（前端 `{ id, method, params }` ↔ 宿主 `{ id, result, error }`），宿主在窗口激活、窗口态变化，以及系统电源变化（`SystemEvents.PowerModeChanged`）或 `battery-charge/state.json` 落盘变更（`FileSystemWatcher`）防抖后，分别推送 `{ event: "focus" }`、`{ event: "window_state", maximized }` 与 `{ event: "power_changed" }`。桥接方法共 9 项：`get_state`（返回 `UiStateView`，含 `agent` 与 `agent_busy`）、`set_mode`（`mode`, `hours`）、`boost`（`target`, `hold`, `maxh`）、`refresh_ec`、`open_data_dir`、`start_agent`、`set_expanded`（`expanded`）、`close_window`、`smoke_ready`（其余操作返回 `UiActionResult { ok, msg? }`）。
+- **状态读取**：界面与 `pmctl` 并行直读非提权的当前供电/电源模式（`powrprof`）与标准 `root\wmi:BatteryStatus`（实时充放电功率，`WindowsBatteryWmiReader`），同时只读 `<DataDir>/agent/mode.json` 与 `<DataDir>/battery-charge/state.json`（提权 EC 遥测与冲高状态，并在 `BatteryStatus` 不可用时作兜底备份）；界面用户偏好保存于 `<DataDir>/ui/prefs.json`。
 - **跨进程通信（IPC）契约（[ADR-0006](adr/0006-csharp-architecture-ipc-and-data-dir.md)）**：界面与 `pmctl` 以普通权限运行，不直接修改系统设置，也不弹出 UAC 确认框：
   - **`ui / pmctl ↔ agent`（并发 Named Pipe）**：`agent` 并行启动 4 个监听实例（仅限当前用户 SID 访问，管道名 `\\.\pipe\PowerManager.Agent`），读写各设 5 秒超时；客户端区分连接超时与响应超时（响应超时抛出 `AgentResponseTimeoutException`），投递至主消息循环串行执行后返回结构化 JSON 回执。`ui` 切换模式时若首次连接超时（命令未发出），自动触发 `PowerManager-Agent` 并在 `Ping` 成功后重试一次。
-  - **`agent / ui / pmctl → Battery-ChargeLimit`（原子请求文件 + 计划任务队列）**：调用方在 `<DataDir>/requests/` 目录先写临时文件再原子重命名为 `<utc-ticks>-<guid>.json`（携带按需刷新触发原因如 `ui-refresh`，或临时冲高参数：目标 `85%–100%`、保持 `15–180` 分钟、最长 `1–12` 小时），随后触发计划任务 `Battery-ChargeLimit`（由 `MultipleInstances=Queue` 保证串行执行）。提权任务消费请求时强制校验数值白名单边界并拒绝符号链接/重解析点，消费完毕即删除请求文件。
+  - **`agent / ui / pmctl → Battery-ChargeLimit`（原子请求文件 + 计划任务队列）**：调用方在 `<DataDir>/requests/` 目录先写临时文件再原子重命名为 `<utc-ticks>-<guid>.json`（携带按需刷新触发原因如 `ui-refresh`，或临时冲高参数：目标 `85%–100%`、保持 `15–180` 分钟、最长 `1–12` 小时），随后触发计划任务 `Battery-ChargeLimit`（由 `MultipleInstances=Queue` 保证串行执行）。提权任务消费请求时强制校验数值白名单边界并拒绝符号链接/重解析点，消费完毕即删除请求文件；UI 等待任务完成时校验“请求文件已删除且 `state.json` 已更新”，避免提前读回上一轮旧快照。
 
 ---
 

@@ -13,7 +13,7 @@
 | **3. UI 布局与交互自动化** | `python scripts/verify_ui_layout.py` | 系统自带 Microsoft Edge（无头模式） | 最小尺寸/默认紧凑/展开 `960px`/拉宽自动展开/窄高窗/最大化共 11 组场景：零滚动条、全高贴底、折叠按钮可见性与点击展开/收起交互 |
 | **4. 宿主冒烟测试** | `PowerManager.UI.exe --dry-run --smoke-test` | 普通用户、WebView2 Runtime | 验证内嵌静态资源加载、WebView2 初始化、首帧渲染与 JSON-RPC 往返（退出码 `0`） |
 | **5. 文档一致性校验** | `python scripts/verify_doc_traceability.py` | Python 3 | 校验 `docs/requirements.md` 与 `docs/design.md` §七 需求追踪矩阵 100% 双向一致 |
-| **6. 实机边界与高负载核验** | `scripts/verify_power_boundaries.py`、`scripts/verify_wmi_readonly.py`、`pmctl status`、计划任务检查 | 实机（部分需管理员） | S0/S3 边界、WMI/EC 读数、CPU 满载切换响应、`AboveNormal` 优先级与三份错误日志可观测性 |
+| **6. 实机端到端与高负载核验** | `python scripts/verify_e2e_runtime.py`、`scripts/verify_power_boundaries.py`、`scripts/verify_wmi_readonly.py`、`pmctl status` | 实机（部分需管理员） | `Agent` `AboveNormal` 优先级与连通性、`Battery-ChargeLimit` 真实拉起与 `state.json` 落盘耗时、S0/S3 与 WMI 边界、三份错误日志零新增 |
 
 ---
 
@@ -25,7 +25,7 @@
 # 1. 全量编译（0 Warning / 0 Error）
 dotnet build PowerManager.sln --nologo -v minimal
 
-# 2. 全量单元与集成测试（当前 95 项）
+# 2. 全量单元与集成测试（当前 102 项）
 dotnet test PowerManager.sln --nologo --no-build
 
 # 3. 需求与设计双向追踪校验（当前 23/23）
@@ -36,6 +36,9 @@ python scripts/verify_ui_layout.py
 
 # 5. 发布后 UI 宿主冒烟测试（退出码 0）
 .\dist\PowerManager.UI.exe --dry-run --smoke-test
+
+# 6. 发布后实机端到端校验（验证 Agent 优先级、pmctl 连通性、Battery-ChargeLimit 真实消费请求与 state.json 更新）
+python scripts/verify_e2e_runtime.py
 ```
 
 ### 1. 单元与集成测试套件（`tests/PowerManager.Tests/`）
@@ -44,18 +47,19 @@ python scripts/verify_ui_layout.py
 - `WakeAlarmPlannerTests.cs`：单一 Waitable Timer 最早到期时刻汇总与 `> 30s` 冻结判定。
 - `WakeSummaryFormatterTests.cs`：事件日志窗口判定（休眠 / 睡眠 / 醒着）、原因过滤（排除 `Reason=20/25`）与附加备注拼装。
 - `ChargeDecisionEngineTests.cs`：日常 `75–80%` 与临时冲高 4 种自动回落条件。
+- `EcSensorSamplingPlannerTests.cs`：首次全量自发现、常规有效集合扫描、`≤ 60 秒` 快路径最热前 2 路采样与慢变传感器合并。
 - `MateBookWmiCodecTests.cs`：`03 10` / `03 11` / `02 0C 15` WMI 指令帧编解码边界。
 - `SchemaCompatibilityTests.cs`：`original.json`、`mode.json`、`state.json`、`prefs.json` 跨版本反序列化兼容。
-- `PlatformStorageAndXmlTests.cs`：原子写、请求白名单校验与拒绝重解析点、日志轮换、Toast XML 构造。
+- `PlatformStorageAndXmlTests.cs`：原子写、请求白名单校验与拒绝重解析点、**`WaitForEcStateRefreshAsync` 等待 `state.json` 真实更新与超时返回**、日志轮换、Toast XML 构造。
 - `AgentNamedPipeIntegrationTests.cs`：管道正常往返、异常恢复、非法 JSON 容错、顺序与并发客户端、缺失管道超时、**响应超时抛出 `AgentResponseTimeoutException` 并取消服务端排队处理器**、**卡住的慢客户端不阻塞其余监听实例**。
 
 ### 2. UI 自动化校验矩阵（`scripts/verify_ui_layout.py`）
 基于无头 Edge Blink 引擎与 `mock.js` 审计模式，逐项校验 11 组视口与交互：
 - **零滚动条底线**：`scrollHeight <= clientHeight` 且 `main.scrollHeight <= clientHeight`；
-- **全高贴底（无上下黑边）**：`.battery-card` 底边距视口底部 `0–28px`（含 `min-600x640`、`compact-720x700`、`tall-720x900`、`max-1440x912`、`max-1920x1040`）；
+- **全高贴底（无上下黑边）**：`.battery-card` 底边距视口底部 `0–28px`（含 `min-580x640`、`compact-640x760`、`tall-640x900`、`max-1440x912`、`max-1920x1040`）；
 - **展开/收起交互与宽屏联动**：
-  - `click-toggle-expand`：在 `720px` 下点击 `#rules-toggle` 后进入展开态且折叠按钮可见；
-  - `drag-wide-900x700-auto`：拉宽至 `>= 880px`（无 `expanded` 参数）时规则面板自动展开且折叠按钮仍可见；
+  - `click-toggle-expand`：在 `640px` 下点击 `#rules-toggle` 后进入展开态且折叠按钮可见；
+  - `drag-wide-920x760-auto`：拉宽至 `>= 880px`（无 `expanded` 参数）时规则面板自动展开且折叠按钮仍可见；
   - `click-toggle-collapse`：展开态点击 `#rules-toggle` 后收起面板；
   - `max-1440x912-run` / `max-1920x1040-draft`：最大化态自动展开且隐藏折叠按钮。
 
@@ -78,10 +82,11 @@ python scripts/verify_ui_layout.py
 3. **硬件与系统边界（独立脚本）**：
    - `python scripts/verify_power_boundaries.py check-s3`：确认现代待机与 S3 边界；
    - `python scripts/verify_wmi_readonly.py`：只读核验 `BatteryStatus` 与（管理员下）EC 传感器读数。
-4. **UI 目视核验**：
-   - 首次打开为紧凑单栏；点击“规则与电源模式”平滑展开至 `960px`，再点平滑收回至 `720px`；
+4. **UI 目视与实时交互核验**：
+   - 首次打开为修长竖版紧凑单栏（`640 × 800`）；点击“规则与电源模式”平滑展开至 `960px`，再点平滑收回至 `640px`；
    - 上下拉动窗口边界时内容平滑缩放并始终撑满窗口，拉至最小尺寸不乱挤、无滚动条；
-   - 拉宽超过 `880px` 自动展开规则面板与 4 列遥测，最大化铺满窗口且隐藏折叠按钮。
+   - 拉宽超过 `880px` 自动展开规则面板与 4 列遥测，最大化铺满窗口且隐藏折叠按钮；
+   - 前台打开窗口时插拔电源，确认 ~1 秒内自动刷新电源模式高亮与实时充/放电功率（拔电时充电电流立即归零），点击“刷新读数”一次即返回最新 EC 读数。
 
 ---
 

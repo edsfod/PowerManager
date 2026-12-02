@@ -7,7 +7,7 @@
 ## 一、 高频实时遥测与功耗/多点温度曲线
 
 - **方向描述**：在交互界面中以秒级频率展示整机功耗、电池充放电功率与多点 EC 温度传感器实时曲线，用于高负载散热与功耗排查。
-- **架构前置条件**：当前 `PowerManager.BatteryCharge` 采用按需 S4U 计划任务（[ADR-0006](adr/0006-csharp-architecture-ipc-and-data-dir.md)），不适合高频冷启动；落地本方向时，仅需将最外层的 S4U 任务外壳替换为常驻 Windows Service 并通过带当前用户 SID ACL 的 Named Pipe 提供查询接口，`PowerManager.Core` 与 `PowerManager.Hardware.MateBook` 无需重写。
+- **架构前置条件**：当前 `PowerManager.BatteryCharge` 采用按需 S4U 计划任务（[ADR-0006](adr/0006-csharp-architecture-ipc-and-data-dir.md)），不适合高频冷启动；落地本方向时，仅需将最外层的 S4U 任务外壳替换为常驻 Windows Service 并通过带当前用户 SID ACL 的 Named Pipe 提供查询接口，`PowerManager.Core` 与 `PowerManager.Hardware.MateBook` 无需重写。完整架构蓝图与单 EXE 演进提案见 [proposals/v3-single-exe-and-hardware-service.md](proposals/v3-single-exe-and-hardware-service.md)。
 
 ---
 

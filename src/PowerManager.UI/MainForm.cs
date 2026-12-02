@@ -14,6 +14,9 @@ internal sealed class MainForm : Form
     private readonly WebView2 _webView;
     private readonly WindowWidthAnimator _widthAnimator;
     private readonly WebRpcBridge _rpcBridge;
+    private readonly System.Windows.Forms.Timer _powerRefreshTimer;
+    private readonly System.Windows.Forms.Timer _stateRefreshTimer;
+    private FileSystemWatcher? _stateWatcher;
     private bool _lastMaximized;
 
     public bool SmokeTestPassed { get; private set; }
@@ -58,10 +61,27 @@ internal sealed class MainForm : Form
         };
         Controls.Add(_webView);
 
+        _powerRefreshTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        _powerRefreshTimer.Tick += (_, _) =>
+        {
+            _powerRefreshTimer.Stop();
+            PostPowerChanged();
+        };
+
+        _stateRefreshTimer = new System.Windows.Forms.Timer { Interval = 150 };
+        _stateRefreshTimer.Tick += (_, _) =>
+        {
+            _stateRefreshTimer.Stop();
+            PostPowerChanged();
+        };
+
+        InitStateWatcher();
+
         Shown += OnFormShownAsync;
         Activated += OnFormActivated;
         SizeChanged += OnFormSizeChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -76,10 +96,94 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            _stateWatcher?.Dispose();
+            _powerRefreshTimer.Dispose();
+            _stateRefreshTimer.Dispose();
             _widthAnimator.Dispose();
         }
 
         base.Dispose(disposing);
+    }
+
+    private void InitStateWatcher()
+    {
+        try
+        {
+            _paths.EnsureDirectoriesExist();
+            var watcher = new FileSystemWatcher(_paths.BatteryChargeDir, "state.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime
+            };
+            watcher.Changed += OnStateFileChanged;
+            watcher.Created += OnStateFileChanged;
+            watcher.Renamed += OnStateFileChanged;
+            watcher.EnableRaisingEvents = true;
+            _stateWatcher = watcher;
+        }
+        catch
+        {
+            // 监听创建失败不阻断界面运行，仍可通过焦点切换/F5/手动刷新获取状态
+        }
+    }
+
+    private void OnStateFileChanged(object sender, FileSystemEventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+
+                // state.json 由 Battery-ChargeLimit 原子替换后立即防抖刷新 UI（取代盲猜延迟）
+                _stateRefreshTimer.Stop();
+                _stateRefreshTimer.Start();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+            // 关窗竞态忽略
+        }
+        catch (InvalidOperationException)
+        {
+            // 句柄销毁竞态忽略
+        }
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode is not (PowerModes.StatusChange or PowerModes.Resume) || IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        BeginInvoke(() =>
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            // 纯事件驱动防抖：250ms 后立刻刷新电源模式与实时 BatteryStatus；EC 读数由 _stateWatcher 在 state.json 落盘时精确推送
+            _powerRefreshTimer.Stop();
+            _powerRefreshTimer.Start();
+        });
+    }
+
+    private void PostPowerChanged()
+    {
+        if (_webView.CoreWebView2 is not null && !IsDisposed)
+        {
+            _webView.CoreWebView2.PostWebMessageAsJson("{\"event\":\"power_changed\"}");
+        }
     }
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)

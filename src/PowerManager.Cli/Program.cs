@@ -68,12 +68,20 @@ public static class Program
         }
 
         var (acOnline, percent) = PowerSchemeInterop.GetOsPowerStatus();
+        var liveWin = WindowsBatteryWmiReader.TryRead();
         var acMode = PowerSchemeInterop.GetUserPowerMode(ac: true);
         var dcMode = PowerSchemeInterop.GetUserPowerMode(ac: false);
         var scheme = PowerSchemeInterop.ReadCurrentSettings();
         bool extDisplay = DisplayAndInputInterop.HasExternalActiveDisplay();
 
-        Console.WriteLine($"供电状态: {(acOnline == true ? "插电 (AC)" : acOnline == false ? "电池 (DC)" : "未知")} | 电量: {(percent.HasValue ? $"{percent}%" : "未知")} | 外接活动屏: {(extDisplay ? "是" : "否")}");
+        string flowSuffix = liveWin is null
+            ? string.Empty
+            : liveWin.ChargeMw > 0
+                ? $" | 充电 {liveWin.ChargeMw / 1000.0:F1} W"
+                : liveWin.DischargeMw > 0
+                    ? $" | 放电 {liveWin.DischargeMw / 1000.0:F1} W"
+                    : " | 0.0 W";
+        Console.WriteLine($"供电状态: {(acOnline == true ? "插电 (AC)" : acOnline == false ? "电池 (DC)" : "未知")} | 电量: {(percent.HasValue ? $"{percent}%" : "未知")}{flowSuffix} | 外接活动屏: {(extDisplay ? "是" : "否")}");
         Console.WriteLine($"电源模式: AC={acMode?.ToString() ?? "未知"} | DC={dcMode?.ToString() ?? "未知"}");
         Console.WriteLine($"当前超时: AC 关屏 {scheme.AcDisplaySec}s / 睡眠 {scheme.AcSleepSec}s | DC 关屏 {scheme.DcDisplaySec}s / 睡眠 {scheme.DcSleepSec}s | 合盖={scheme.AcLidAction}/{scheme.DcLidAction} | 电源键={scheme.AcButtonAction}/{scheme.DcButtonAction}");
 

@@ -5,10 +5,10 @@ namespace PowerManager.UI;
 /// </summary>
 internal sealed class WindowWidthAnimator : IDisposable
 {
-    private const int CompactLogicalWidth = 720;
+    private const int CompactLogicalWidth = 640;
     private const int ExpandedLogicalWidth = 960;
-    private const int DefaultLogicalHeight = 740;
-    private const int MinLogicalWidth = 600;
+    private const int DefaultLogicalHeight = 800;
+    private const int MinLogicalWidth = 580;
     private const int MinLogicalHeight = 680;
     private const int AnimTotalSteps = 12;
 

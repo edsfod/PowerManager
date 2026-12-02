@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using PowerManager.Core.Contracts;
+using PowerManager.Core.Models;
 
 namespace PowerManager.Platform.Storage;
 
@@ -163,5 +165,61 @@ public static class AtomicFileStore
     {
         var attrs = File.GetAttributes(path);
         return (attrs & FileAttributes.ReparsePoint) != 0;
+    }
+
+    /// <summary>
+    /// 等待请求文件被 Battery-ChargeLimit 消费删除，且 state.json 真正落盘更新为晚于触发前的快照。
+    /// 避免请求文件在任务入口被提前删除而 state.json 仍在读 EC 导致的“刷新/冲高慢一拍”。
+    /// </summary>
+    public static async Task<bool> WaitForEcStateRefreshAsync(
+        string reqPath,
+        string stateJsonPath,
+        DateTimeOffset? previousUpdatedAtUtc,
+        DateTime? previousWriteTimeUtc,
+        TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        long start = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            if (!File.Exists(reqPath) && HasStateSnapshotUpdated(stateJsonPath, previousUpdatedAtUtc, previousWriteTimeUtc))
+            {
+                return true;
+            }
+
+            if (Stopwatch.GetElapsedTime(start) >= timeout)
+            {
+                return false;
+            }
+
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool HasStateSnapshotUpdated(
+        string stateJsonPath,
+        DateTimeOffset? previousUpdatedAtUtc,
+        DateTime? previousWriteTimeUtc)
+    {
+        if (!File.Exists(stateJsonPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var current = ReadJsonOrDefault<ChargeStateSnapshot>(stateJsonPath);
+            if (current is not null)
+            {
+                return previousUpdatedAtUtc is null || current.UpdatedAtUtc > previousUpdatedAtUtc.Value;
+            }
+        }
+        catch
+        {
+            // 文件正被原子替换时忽略本次抖动，下一轮重试
+            return false;
+        }
+
+        return previousWriteTimeUtc is null || File.GetLastWriteTimeUtc(stateJsonPath) > previousWriteTimeUtc.Value;
     }
 }

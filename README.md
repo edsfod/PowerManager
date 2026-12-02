@@ -50,7 +50,8 @@
   - `python scripts/verify_power_boundaries.py check-s3`：核验系统 S0 / S3 睡眠支持状态；
   - `python scripts/verify_wmi_readonly.py`：只读核验 `BatteryStatus` 与（管理员下）EC WMI 传感器读数；
   - `python scripts/verify_doc_traceability.py`：校验需求文档与设计追踪矩阵的 100% 双向匹配；
-  - `python scripts/verify_ui_layout.py`：使用系统 Edge 无头模式校验 UI 各视口零垂直溢出与固有高度合理性。
+  - `python scripts/verify_ui_layout.py`：使用系统 Edge 无头模式校验 UI 各视口零垂直溢出与固有高度合理性；
+  - `python scripts/verify_e2e_runtime.py`：发布后实机端到端核验 `Agent` 优先级、`pmctl` 连通、`Battery-ChargeLimit` 真实落盘与零新增错误日志。
 
 ---
 
@@ -69,4 +70,5 @@
 | [docs/investigations/](docs/investigations/) | 带时间戳的故障排查案卷 |
 | [docs/porting-guide.md](docs/porting-guide.md) | 未来更换新 Windows 笔记本时的 5 步硬件移植指南 |
 | [docs/roadmap.md](docs/roadmap.md) | 未排期的远期拓展方向与架构演进前置条件 |
+| [docs/proposals/](docs/proposals/) | 规划中的大版本架构提案 / RFC（如 v3 单 EXE 与常驻硬件服务蓝图，未落地，与现行 v2 文档解耦） |
 | [CHANGELOG.md](CHANGELOG.md) | 项目演进与变更历史 |

@@ -35,7 +35,16 @@ internal sealed class AgentAlarmScheduler
 
     public bool IsBoostRevertDue(bool acOnline, DateTimeOffset nowUtc)
     {
-        var state = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(_paths.StateJsonPath);
+        ChargeStateSnapshot? state;
+        try
+        {
+            state = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(_paths.StateJsonPath);
+        }
+        catch
+        {
+            return false;
+        }
+
         if (state?.Boost.Active != true)
         {
             return false;
@@ -54,7 +63,8 @@ internal sealed class AgentAlarmScheduler
         DateTimeOffset? commuteTempCheckDueUtc,
         DateTimeOffset? commuteTempReadDueUtc,
         bool forcedSleepActive,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        DateTimeOffset? boostRevertCooldownUntilUtc = null)
     {
         var candidates = new List<AlarmCandidate>();
 
@@ -83,21 +93,35 @@ internal sealed class AgentAlarmScheduler
             candidates.Add(new AlarmCandidate(AlarmKind.ForcedSleepCheck, nowUtc + PowerPolicy.ForcedSleepCheckInterval));
         }
 
-        var chargeState = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(_paths.StateJsonPath);
+        ChargeStateSnapshot? chargeState = null;
+        try
+        {
+            chargeState = AtomicFileStore.ReadJsonOrDefault<ChargeStateSnapshot>(_paths.StateJsonPath);
+        }
+        catch
+        {
+            // state.json 正被原子替换时忽略本次抖动，由 FileSystemWatcher 随后重算
+        }
+
         if (chargeState?.Boost.Active == true)
         {
+            DateTimeOffset ClampBoostDue(DateTimeOffset due) =>
+                boostRevertCooldownUntilUtc.HasValue && due <= nowUtc && boostRevertCooldownUntilUtc.Value > nowUtc
+                    ? boostRevertCooldownUntilUtc.Value
+                    : due;
+
             var b = chargeState.Boost;
             if (b.DeadlineUtc.HasValue)
             {
-                candidates.Add(new AlarmCandidate(AlarmKind.BoostDeadline, b.DeadlineUtc.Value));
+                candidates.Add(new AlarmCandidate(AlarmKind.BoostDeadline, ClampBoostDue(b.DeadlineUtc.Value)));
             }
             if (acOnline && b.FullSinceUtc.HasValue)
             {
-                candidates.Add(new AlarmCandidate(AlarmKind.BoostFullHoldComplete, b.FullSinceUtc.Value.AddMinutes(b.FullHoldMinutes)));
+                candidates.Add(new AlarmCandidate(AlarmKind.BoostFullHoldComplete, ClampBoostDue(b.FullSinceUtc.Value.AddMinutes(b.FullHoldMinutes))));
             }
             if (!acOnline && !b.ReachedTarget && b.UnpluggedSinceUtc.HasValue)
             {
-                candidates.Add(new AlarmCandidate(AlarmKind.BoostUnpluggedRevert, b.UnpluggedSinceUtc.Value + PowerPolicy.BoostUnpluggedRevertDelay));
+                candidates.Add(new AlarmCandidate(AlarmKind.BoostUnpluggedRevert, ClampBoostDue(b.UnpluggedSinceUtc.Value + PowerPolicy.BoostUnpluggedRevertDelay)));
             }
         }
 
