@@ -30,18 +30,20 @@ window.createPowerManagerMockHost = function createPowerManagerMockHost(onRefres
     state.battery.ac = true;
     state.battery.pct = 78;
     state.battery.read_age_min = 2;
+    state.battery.slow = false;
     state.battery.flow = '接通电源 · 已到 80%，不再充';
     if (name === 'run') {
       const end = new Date(Date.now() + 4 * 3600 * 1000);
       state.mode = { mode: 'run', hours: 4, until: fmtHm(end), left: '4 小时 0 分', run_until_utc: end.toISOString() };
     } else if (name === 'boost') {
       const end = new Date(Date.now() + 4 * 3600 * 1000);
-      state.battery.pct = 88;
-      state.battery.band = [90, 95];
-      state.battery.hw = [90, 95];
-      state.battery.charge_ma = 2400;
-      state.battery.flow = '接通电源 · 正在充电 36.5 W';
-      state.boost = { active: true, target: 95, hold: 60, held: null, full_since_utc: null, deadline: fmtHm(end) };
+      state.battery.pct = 79;
+      state.battery.band = [80, 85];
+      state.battery.hw = [80, 85];
+      state.battery.charge_ma = 448;
+      state.battery.slow = true;
+      state.battery.flow = '接通电源 · 正在充电 5.6 W';
+      state.boost = { active: true, target: 85, hold: 60, maxh: 4, held: null, full_since_utc: null, deadline: fmtHm(end) };
     } else if (name === 'forced') {
       state.forced_sleep = true;
       state.battery.ac = false;
@@ -151,8 +153,8 @@ window.createPowerManagerMockHost = function createPowerManagerMockHost(onRefres
           state.boost_prefs = { target, hold, maxh };
           state.battery.band = [target - 5, target];
           state.battery.hw = [target - 5, target];
-          state.boost = { active: true, target, hold, held: null, full_since_utc: null, deadline: fmtHm(end) };
-          return { ok: true, msg: `Mock：已开始冲高到 ${target}%` };
+          state.boost = { active: true, target, hold, maxh, held: null, full_since_utc: null, deadline: fmtHm(end) };
+          return { ok: true, msg: `Mock：已冲高到 ${target}%` };
         }
         case 'cancel_boost':
           state.battery.band = [75, 80];

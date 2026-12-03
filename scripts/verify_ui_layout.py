@@ -159,10 +159,21 @@ def build_webview_stub_js(fixtures: dict[str, Any]) -> str:
           result = {{ ok: true }};
           break;
         }}
-        case 'boost':
+        case 'boost': {{
+          const target = Number((req.params && req.params.target) || 95);
+          const hold = Number((req.params && req.params.hold) || 60);
+          const maxh = Number((req.params && req.params.maxh) || 4);
           current = JSON.parse(JSON.stringify(FIXTURES['boost']));
+          current.boost.active = true;
+          current.boost.target = target;
+          current.boost.hold = hold;
+          current.boost.maxh = maxh;
+          current.boost_prefs = {{ target, hold, maxh }};
+          current.battery.band = [target - 5, target];
+          current.battery.hw = [target - 5, target];
           result = {{ ok: true }};
           break;
+        }}
         case 'cancel_boost':
           current = JSON.parse(JSON.stringify(FIXTURES['normal']));
           result = {{ ok: true }};
@@ -585,24 +596,97 @@ def run_interaction_checks(
     all_errs = list(fsm) + viols
     record("interact-run-draft-fsm", len(all_errs) == 0, "; ".join(all_errs) if all_errs else "draft/cancel/indefinite/confirm OK")
 
-    # 4. Boost submit switches boost-off -> boost-on with zero layout violations
+    # 4. Boost submit keeps parameter controls in place, shows active status strip & non-occluding toast
     set_viewport(cdp, compact_vp.width, compact_vp.height, maximized=False)
     apply_state(cdp, "normal")
     boost_errs = cdp.eval_js(
         """
         (async () => {
           const errs = [];
+          const beforePctTop = Math.round(document.getElementById('pct').getBoundingClientRect().top);
+          const beforeMeterTop = Math.round(document.querySelector('.meter').getBoundingClientRect().top);
           document.getElementById('b-go').click();
           await new Promise(r => setTimeout(r, 80));
-          if (document.getElementById('boost-on').classList.contains('hidden')) errs.push('boost-on still hidden');
-          if (!document.getElementById('boost-off').classList.contains('hidden')) errs.push('boost-off still visible');
+          if (document.getElementById('boost-status').classList.contains('hidden')) errs.push('boost-status still hidden');
+          if (!document.getElementById('boost-head-idle').classList.contains('hidden')) errs.push('boost-head-idle still visible');
+          if (document.getElementById('boost-fields').classList.contains('hidden')) errs.push('boost-fields destroyed on boost');
+          if (document.getElementById('b-boost-cancel').classList.contains('hidden')) errs.push('b-boost-cancel hidden');
+          if (!document.getElementById('b-boost-update').disabled) errs.push('b-boost-update should start disabled when unchanged');
+          if (!document.getElementById('band').classList.contains('boosted')) errs.push('meter band missing boosted class');
+          if (!document.getElementById('toast').classList.contains('show')) errs.push('toast not shown after boost submit');
+          const afterPctTop = Math.round(document.getElementById('pct').getBoundingClientRect().top);
+          const afterMeterTop = Math.round(document.querySelector('.meter').getBoundingClientRect().top);
+          if (Math.abs(afterPctTop - beforePctTop) > 12) errs.push(`pct shifted ${afterPctTop - beforePctTop}px on boost`);
+          if (Math.abs(afterMeterTop - beforeMeterTop) > 12) errs.push(`meter shifted ${afterMeterTop - beforeMeterTop}px on boost`);
           return errs;
         })()
         """
     )
     _, _, viols = run_audit(cdp, compact_vp.width, compact_vp.height, expect_toggle_visible=True, expect_expanded=False)
     all_errs = list(boost_errs) + viols
-    record("interact-boost-submit", len(all_errs) == 0, "; ".join(all_errs) if all_errs else "boost submit & panel switch OK")
+    record("interact-boost-submit", len(all_errs) == 0, "; ".join(all_errs) if all_errs else "in-place boost submit + stable layout + non-occluding toast OK")
+
+    # 4b. Active Boost -> in-place adjust sliders/chips draft -> zero IPC before confirm -> discard reverts -> confirm overwrites
+    set_viewport(cdp, compact_vp.width, compact_vp.height, maximized=False)
+    apply_state(cdp, "boost+slow")
+    adjust_errs = cdp.eval_js(
+        """
+        (async () => {
+          const errs = [];
+          window.__pmTestBridge.clearRpcLog();
+          if (Number(document.getElementById('r-target').value) !== 85) errs.push('r-target not synced to active 85%');
+          if (!document.getElementById('b-boost-update').disabled) errs.push('update btn enabled before edit');
+
+          const targetChips = Array.from(document.querySelectorAll('#b-target .chip'));
+          const c95 = targetChips.find(c => c.textContent.trim() === '95%');
+          const holdChips = Array.from(document.querySelectorAll('#b-hold .chip'));
+          const h120 = holdChips.find(c => c.textContent.trim() === '120 分钟');
+          if (!c95 || !h120) return ['missing target/hold chips'];
+          c95.click();
+          h120.click();
+
+          if (!document.getElementById('boost-section').classList.contains('draft')) errs.push('boost-section missing draft class');
+          if (document.getElementById('boost-draft-badge').classList.contains('hidden')) errs.push('boost-draft-badge hidden');
+          if (document.getElementById('b-boost-discard').classList.contains('hidden')) errs.push('b-boost-discard hidden');
+          if (document.getElementById('b-boost-update').disabled) errs.push('b-boost-update still disabled after edit');
+          if (window.__pmTestBridge.getRpcLog().filter(r => r.method === 'boost').length !== 0) {
+            errs.push('boost IPC fired before confirm');
+          }
+
+          // Discard reverts to active 85% / 60m with zero IPC
+          document.getElementById('b-boost-discard').click();
+          if (Number(document.getElementById('r-target').value) !== 85) errs.push('discard did not reset r-target to 85');
+          if (Number(document.getElementById('r-hold').value) !== 60) errs.push('discard did not reset r-hold to 60');
+          if (document.getElementById('boost-section').classList.contains('draft')) errs.push('discard did not clear draft');
+          if (window.__pmTestBridge.getRpcLog().filter(r => r.method === 'boost').length !== 0) {
+            errs.push('boost IPC fired on discard');
+          }
+
+          // Edit again and confirm overwrite
+          Array.from(document.querySelectorAll('#b-target .chip')).find(c => c.textContent.trim() === '95%').click();
+          Array.from(document.querySelectorAll('#b-hold .chip')).find(c => c.textContent.trim() === '120 分钟').click();
+          Array.from(document.querySelectorAll('#b-max .chip')).find(c => c.textContent.trim() === '8 小时').click();
+          document.getElementById('b-boost-update').click();
+          await new Promise(r => setTimeout(r, 80));
+
+          const boostRpcs = window.__pmTestBridge.getRpcLog().filter(r => r.method === 'boost');
+          if (boostRpcs.length !== 1) errs.push(`expected 1 boost IPC, got ${boostRpcs.length}`);
+          else {
+            const p = boostRpcs[0].params || {};
+            if (p.target !== 95 || p.hold !== 120 || p.maxh !== 8) {
+              errs.push(`unexpected boost params ${JSON.stringify(p)}`);
+            }
+          }
+          if (!document.getElementById('bo-title').textContent.includes('95%')) errs.push('bo-title did not update to 95%');
+          if (document.getElementById('boost-section').classList.contains('draft')) errs.push('draft still active after confirm');
+          if (!document.getElementById('b-boost-update').disabled) errs.push('update btn not re-disabled after confirm');
+          return errs;
+        })()
+        """
+    )
+    _, _, viols = run_audit(cdp, compact_vp.width, compact_vp.height, expect_toggle_visible=True, expect_expanded=False)
+    all_errs = list(adjust_errs) + viols
+    record("interact-boost-adjust-draft", len(all_errs) == 0, "; ".join(all_errs) if all_errs else "in-place boost adjust draft/discard/overwrite OK")
 
     # 5. Symmetrical Run -> Normal draft confirmation (zero IPC on click/cancel; previews normal rules; confirms cleanly)
     set_viewport(cdp, expanded_vp.width, expanded_vp.height, maximized=False)
@@ -669,7 +753,7 @@ def run_interaction_checks(
     all_errs = list(edit_errs) + viols
     record("interact-run-edit-hours-draft", len(all_errs) == 0, "; ".join(all_errs) if all_errs else "run edit-hours draft/cancel/confirm OK")
 
-    # 7. Active Boost -> inline cancel confirmation -> cancel keeps boost -> confirm reverts cleanly
+    # 7. Active Boost -> inline cancel confirmation -> cancel keeps boost -> confirm reverts cleanly with non-occluding toast
     set_viewport(cdp, compact_vp.width, compact_vp.height, maximized=False)
     apply_state(cdp, "boost")
     cancel_boost_errs = cdp.eval_js(
@@ -687,8 +771,10 @@ def run_interaction_checks(
           document.getElementById('b-boost-cancel').click();
           document.getElementById('b-boost-cancel-yes').click();
           await new Promise(r => setTimeout(r, 80));
-          if (!document.getElementById('boost-on').classList.contains('hidden')) errs.push('boost-on still visible after cancel');
-          if (document.getElementById('boost-off').classList.contains('hidden')) errs.push('boost-off hidden after cancel');
+          if (!document.getElementById('boost-status').classList.contains('hidden')) errs.push('boost-status still visible after cancel');
+          if (document.getElementById('boost-head-idle').classList.contains('hidden')) errs.push('boost-head-idle hidden after cancel');
+          if (document.getElementById('boost-fields').classList.contains('hidden')) errs.push('boost-fields hidden after cancel');
+          if (document.getElementById('band').classList.contains('boosted')) errs.push('meter band still has boosted class after cancel');
           return errs;
         })()
         """
@@ -723,7 +809,7 @@ def main() -> int:
     parser.add_argument("--fixtures", type=Path, default=None, help="Pre-exported C# UiStateView fixtures JSON.")
     parser.add_argument("--screenshots", type=Path, default=None, help="Save PNG screenshots of key states to this directory.")
     parser.add_argument("--failure-dir", type=Path, default=None, help="Directory to dump PNG screenshots on failures.")
-    parser.add_argument("--theme", choices=["dark", "light"], default="dark", help="Color theme to force during audit.")
+    parser.add_argument("--theme", choices=["both", "dark", "light"], default="both", help="Color theme(s) to audit.")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -743,6 +829,7 @@ def main() -> int:
 
     edge = find_edge()
     audit_js = audit_js_path.read_text(encoding="utf-8")
+    themes = ["dark", "light"] if args.theme == "both" else [args.theme]
 
     total = 0
     failed = 0
@@ -767,72 +854,132 @@ def main() -> int:
             cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": build_webview_stub_js(fixtures)})
             cdp.call("Page.navigate", {"url": index_path.as_uri()})
             wait_page_ready(cdp)
-            cdp.eval_js(f"document.documentElement.setAttribute('data-theme', {json.dumps(args.theme)})", await_promise=False)
 
             screenshot_keys = {
-                (compact_vp.name, "normal"),
-                (compact_vp.name, "run"),
-                (compact_vp.name, "draft"),
-                (compact_vp.name, "run+forced"),
-                (min_vp.name, "run+forced"),
-                (expanded_vp.name, "run+forced"),
+                ("dark", compact_vp.name, "normal"),
+                ("dark", compact_vp.name, "run"),
+                ("dark", compact_vp.name, "draft"),
+                ("dark", compact_vp.name, "boost"),
+                ("dark", compact_vp.name, "boost+slow"),
+                ("dark", compact_vp.name, "run+forced+boost"),
+                ("dark", min_vp.name, "run+forced+boost"),
+                ("dark", expanded_vp.name, "boost+slow"),
+                ("dark", viewports[-1].name, "normal"),
+                ("dark", viewports[-1].name, "boost+slow"),
+                ("light", compact_vp.name, "normal"),
+                ("light", compact_vp.name, "run"),
+                ("light", compact_vp.name, "boost+slow"),
+                ("light", viewports[-1].name, "boost+slow"),
             }
 
-            for vp in viewports:
-                set_viewport(cdp, vp.width, vp.height, vp.maximized)
-                baseline_main_w: int | None = None
-                baseline_font_px: float | None = None
-                for st in states:
-                    total += 1
-                    safe_st = st.replace("+", "_")
-                    case_name = f"{vp.name}__{safe_st}"
-                    apply_state(cdp, st)
-                    ok, report, violations = run_audit(
-                        cdp,
-                        expected_w=vp.width,
-                        expected_h=vp.height,
-                        expect_toggle_visible=vp.expect_toggle_visible,
-                        expect_expanded=vp.expect_expanded,
-                    )
-                    m = report.get("metrics", {})
-                    main_w = int(m.get("mainW", 0))
-                    font_px = float(m.get("rootFontPx", 0.0))
-                    if st == "normal":
-                        baseline_main_w = main_w
-                        baseline_font_px = font_px
-                    else:
-                        if baseline_main_w is not None and abs(main_w - baseline_main_w) > 2:
-                            violations.append(f"WIDTH_SHIFT(mainW={main_w} vs normal={baseline_main_w})")
-                            ok = False
-                        if vp.width >= 880 and baseline_font_px is not None and abs(font_px - baseline_font_px) > 0.05:
-                            violations.append(f"WIDE_FONT_SHIFT(font={font_px}px vs normal={baseline_font_px}px)")
-                            ok = False
-                    summary = (
-                        f"vp={report['viewport']['width']}x{report['viewport']['height']} "
-                        f"mainW={main_w} font={font_px}px meterH={m.get('meterHeight')}px "
-                        f"gap={m.get('bottomGap')}px"
-                    )
-                    if ok:
-                        print(f"[OK]   {case_name:32s} {summary}")
-                    else:
-                        failed += 1
-                        print(f"[FAIL] {case_name:32s} {summary} :: {'; '.join(violations[:4])}")
-                        if len(violations) > 4:
-                            print(f"       (+{len(violations) - 4} more violations)")
-                        failure_dir.mkdir(parents=True, exist_ok=True)
-                        (failure_dir / f"{case_name}.png").write_bytes(cdp.screenshot_png())
+            for theme in themes:
+                cdp.eval_js(f"document.documentElement.setAttribute('data-theme', {json.dumps(theme)})", await_promise=False)
+                theme_colors: dict[str, str] = {}
 
-                    if args.screenshots is not None and (vp.name, st) in screenshot_keys:
-                        args.screenshots.mkdir(parents=True, exist_ok=True)
-                        (args.screenshots / f"{case_name}.png").write_bytes(cdp.screenshot_png())
+                for vp in viewports:
+                    set_viewport(cdp, vp.width, vp.height, vp.maximized)
+                    baseline_main_w: int | None = None
+                    baseline_font_px: float | None = None
+                    baseline_anchors: dict[str, int] | None = None
 
+                    for st in states:
+                        total += 1
+                        safe_st = st.replace("+", "_")
+                        case_name = f"{theme}__{vp.name}__{safe_st}"
+                        apply_state(cdp, st)
+                        ok, report, violations = run_audit(
+                            cdp,
+                            expected_w=vp.width,
+                            expected_h=vp.height,
+                            expect_toggle_visible=vp.expect_toggle_visible,
+                            expect_expanded=vp.expect_expanded,
+                        )
+                        m = report.get("metrics", {})
+                        main_w = int(m.get("mainW", 0))
+                        font_px = float(m.get("rootFontPx", 0.0))
+                        anchors = m.get("anchors", {})
+                        colors = m.get("colors", {})
+
+                        if st == "normal":
+                            baseline_main_w = main_w
+                            baseline_font_px = font_px
+                            baseline_anchors = {k: int(v) for k, v in anchors.items()}
+                            if vp.name == compact_vp.name:
+                                theme_colors["normalTileBorder"] = colors.get("normalTileBorder", "")
+                                theme_colors["dailyBandBorder"] = colors.get("bandBorder", "")
+                                theme_colors["pmAcBorder"] = colors.get("pmAcBorder", "")
+                                theme_colors["goBtnBg"] = colors.get("goBtnBg", "")
+                                theme_colors["dangerBtnBg"] = colors.get("dangerBtnBg", "")
+                        else:
+                            if baseline_main_w is not None and abs(main_w - baseline_main_w) > 2:
+                                violations.append(f"WIDTH_SHIFT(mainW={main_w} vs normal={baseline_main_w})")
+                                ok = False
+                            if vp.width >= 880 and baseline_font_px is not None and abs(font_px - baseline_font_px) > 0.05:
+                                violations.append(f"WIDE_FONT_SHIFT(font={font_px}px vs normal={baseline_font_px}px)")
+                                ok = False
+                            # Cross-state vertical stability: activating boost must NOT tear or jump upper battery telemetry
+                            if st in ("boost", "boost+slow") and baseline_anchors is not None:
+                                for key in ("pctTop", "meterTop", "statsTop", "pmTop"):
+                                    delta = abs(int(anchors.get(key, 0)) - baseline_anchors.get(key, 0))
+                                    if delta > 14:
+                                        violations.append(f"BOOST_LAYOUT_SHIFT({key} delta={delta}px > 14px)")
+                                        ok = False
+                            if vp.name == compact_vp.name:
+                                if st == "run":
+                                    theme_colors["runTileBorder"] = colors.get("runTileBorder", "")
+                                elif st == "boost":
+                                    theme_colors["boostedBandBorder"] = colors.get("bandBorder", "")
+                                elif st == "forced":
+                                    theme_colors["forcedBarBorder"] = colors.get("forcedBarBorder", "")
+
+                        summary = (
+                            f"vp={report['viewport']['width']}x{report['viewport']['height']} "
+                            f"mainW={main_w} font={font_px}px meterH={m.get('meterHeight')}px "
+                            f"gap={m.get('bottomGap')}px maxGap={m.get('maxInternalGap')}px"
+                        )
+                        if ok:
+                            print(f"[OK]   {case_name:40s} {summary}")
+                        else:
+                            failed += 1
+                            print(f"[FAIL] {case_name:40s} {summary} :: {'; '.join(violations[:4])}")
+                            if len(violations) > 4:
+                                print(f"       (+{len(violations) - 4} more violations)")
+                            failure_dir.mkdir(parents=True, exist_ok=True)
+                            (failure_dir / f"{case_name}.png").write_bytes(cdp.screenshot_png())
+
+                        if args.screenshots is not None and (theme, vp.name, st) in screenshot_keys:
+                            args.screenshots.mkdir(parents=True, exist_ok=True)
+                            (args.screenshots / f"{case_name}.png").write_bytes(cdp.screenshot_png())
+
+                # Semantic color role separation assertions for this theme
+                total += 1
+                color_errs: list[str] = []
+                if theme_colors.get("normalTileBorder") == theme_colors.get("runTileBorder"):
+                    color_errs.append(f"normal vs run tile border identical ({theme_colors.get('normalTileBorder')})")
+                if theme_colors.get("dailyBandBorder") == theme_colors.get("boostedBandBorder"):
+                    color_errs.append(f"daily vs boosted meter band identical ({theme_colors.get('dailyBandBorder')})")
+                if theme_colors.get("pmAcBorder") == theme_colors.get("goBtnBg"):
+                    color_errs.append(f"read-only pm-stat border matches primary CTA ({theme_colors.get('pmAcBorder')})")
+                if theme_colors.get("dangerBtnBg") == theme_colors.get("goBtnBg"):
+                    color_errs.append(f"danger cancel button matches boost CTA ({theme_colors.get('dangerBtnBg')})")
+                if theme_colors.get("forcedBarBorder") == theme_colors.get("runTileBorder"):
+                    color_errs.append(f"forced-sleep alert matches keep-running color ({theme_colors.get('forcedBarBorder')})")
+                color_case = f"{theme}__semantic-color-roles"
+                if not color_errs:
+                    print(f"[OK]   {color_case:40s} normal/run/daily/boost/pm/danger distinct")
+                else:
+                    failed += 1
+                    print(f"[FAIL] {color_case:40s} :: {'; '.join(color_errs)}")
+
+            # Run full interaction state machine checks in default dark theme
+            cdp.eval_js("document.documentElement.setAttribute('data-theme', 'dark')", await_promise=False)
             for name, ok, detail in run_interaction_checks(cdp, compact_vp, expanded_vp, failure_dir):
                 total += 1
                 if ok:
-                    print(f"[OK]   {name:32s} {detail}")
+                    print(f"[OK]   {name:40s} {detail}")
                 else:
                     failed += 1
-                    print(f"[FAIL] {name:32s} {detail}")
+                    print(f"[FAIL] {name:40s} {detail}")
         finally:
             cdp.close()
             proc.terminate()

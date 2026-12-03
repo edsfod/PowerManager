@@ -25,8 +25,10 @@ internal static class UiFixtureFactory
             ["normal"] = Build(nowUtc, prefs, keepRunning: false, forcedSleep: false, boostActive: false, slowCharge: false, agentOnline: true),
             ["run"] = Build(nowUtc, prefs, keepRunning: true, forcedSleep: false, boostActive: false, slowCharge: false, agentOnline: true),
             ["boost"] = Build(nowUtc, prefs, keepRunning: false, forcedSleep: false, boostActive: true, slowCharge: false, agentOnline: true),
+            ["boost+slow"] = Build(nowUtc, prefs, keepRunning: false, forcedSleep: false, boostActive: true, slowCharge: true, agentOnline: true),
             ["forced"] = Build(nowUtc, prefs, keepRunning: false, forcedSleep: true, boostActive: false, slowCharge: false, agentOnline: true),
             ["run+forced"] = Build(nowUtc, prefs, keepRunning: true, forcedSleep: true, boostActive: false, slowCharge: false, agentOnline: true),
+            ["run+forced+boost"] = Build(nowUtc, prefs, keepRunning: true, forcedSleep: true, boostActive: true, slowCharge: false, agentOnline: true),
             ["slow"] = Build(nowUtc, prefs, keepRunning: false, forcedSleep: false, boostActive: false, slowCharge: true, agentOnline: true),
             ["offline"] = Build(nowUtc, prefs, keepRunning: false, forcedSleep: false, boostActive: false, slowCharge: false, agentOnline: false),
         };
@@ -42,11 +44,11 @@ internal static class UiFixtureFactory
         bool agentOnline)
     {
         bool acOnline = !forcedSleep;
-        int pct = boostActive ? 88 : slowCharge ? 62 : forcedSleep ? 46 : PowerPolicy.DefaultChargeStopPercent - 1;
-        int targetStart = boostActive ? 90 : PowerPolicy.DefaultChargeStartPercent;
-        int targetStop = boostActive ? 95 : PowerPolicy.DefaultChargeStopPercent;
-        int chargeMa = boostActive ? 2400 : slowCharge ? 450 : 0;
-        int chargeMw = boostActive ? 36500 : slowCharge ? 7200 : 0;
+        int pct = boostActive && slowCharge ? 79 : boostActive ? 88 : slowCharge ? 62 : forcedSleep ? 46 : PowerPolicy.DefaultChargeStopPercent - 1;
+        int targetStop = boostActive && slowCharge ? 85 : boostActive ? 95 : PowerPolicy.DefaultChargeStopPercent;
+        int targetStart = boostActive ? targetStop - PowerPolicy.BoostHysteresisPercent : PowerPolicy.DefaultChargeStartPercent;
+        int chargeMa = slowCharge ? 448 : boostActive ? 2400 : 0;
+        int chargeMw = slowCharge ? 5600 : boostActive ? 36500 : 0;
         int dischargeMw = acOnline ? 0 : 11200;
         var updatedUtc = agentOnline ? nowUtc.AddMinutes(-2) : nowUtc.AddMinutes(-45);
 

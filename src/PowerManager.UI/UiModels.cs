@@ -44,6 +44,7 @@ public sealed record UiBoostView(
     [property: JsonPropertyName("active")] bool Active,
     [property: JsonPropertyName("target")] int? Target = null,
     [property: JsonPropertyName("hold")] int? Hold = null,
+    [property: JsonPropertyName("maxh")] double? MaxHours = null,
     [property: JsonPropertyName("held")] int? Held = null,
     [property: JsonPropertyName("full_since_utc")] string? FullSinceUtc = null,
     [property: JsonPropertyName("deadline")] string? Deadline = null);

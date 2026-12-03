@@ -52,7 +52,7 @@
   - `python scripts/verify_power_boundaries.py check-s3`：核验系统 S0 / S3 睡眠支持状态；
   - `python scripts/verify_wmi_readonly.py`：只读核验 `BatteryStatus` 与（管理员下）EC 传感器读数；
   - `python scripts/verify_doc_traceability.py`：校验需求文档与设计追踪矩阵的 100% 双向匹配；
-  - `python scripts/verify_ui_layout.py`：基于 C# 真实 `UiStateView` 快照与 Edge CDP 校验 6 视口 × 8 状态 + 交互状态机的几何不变量；
+  - `python scripts/verify_ui_layout.py`：基于 C# 真实 `UiStateView` 快照与 Edge CDP 校验浅/深双主题 6 视口 × 10 状态 + 语义配色分离 + 交互状态机的几何与稳定度不变量；
   - `python scripts/verify_e2e_runtime.py`：发布后实机端到端核验 `Agent` 优先级、`pmctl` 连通、`Battery-ChargeLimit` 真实落盘与零新增错误日志。
 
 ---

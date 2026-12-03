@@ -10,7 +10,7 @@
 |---|---|---|---|
 | **1. 纯函数与 UI 后端单元测试** | `dotnet test PowerManager.sln` | 无硬件依赖、无需管理员 | 策略计算、睡眠/过热/休眠状态机、闹钟规划、醒来摘要、冲高回落、EC 采样规划、WMI 编解码、JSON Schema 兼容、UI 视图格式化/RPC 桥接与生产产物剥离验证 |
 | **2. 平台与 IPC 集成测试** | `dotnet test PowerManager.sln`（`AgentNamedPipeIntegrationTests`、`PlatformStorageAndXmlTests`） | 普通用户、本地回环管道 | 单用户 SID ACL 管道回环、4 路并发监听、慢客户端不阻塞、响应超时取消排队、原子存储、`WaitForEcStateRefreshAsync` 与日志轮换 |
-| **3. UI 几何不变量与交互矩阵** | `python scripts/verify_ui_layout.py` | 系统自带 Edge（单实例隔离 CDP） | 消费 C# 真实 `UiStateView` JSON + `scripts/ui_layout_audit.js`，以 `WindowWidthAnimator.cs` 尺寸常量为单一来源执行 6 视口 × 8 状态 + 8 项交互状态机（共 56 项）的零溢出、零重叠、零控件压扁与双向草稿零 IPC 校验，失败自动截屏 |
+| **3. UI 几何、稳定度与语义配色矩阵** | `python scripts/verify_ui_layout.py` | 系统自带 Edge（单实例隔离 CDP） | 消费 C# 真实 `UiStateView` JSON + `scripts/ui_layout_audit.js`，以 `WindowWidthAnimator.cs` 尺寸常量为单一来源，在**浅/深双主题**下执行 6 视口 × 10 状态（含 `boost+slow`、`run+forced+boost`）+ 双主题语义配色分离 + 9 项交互状态机（共 131 项）校验：零溢出/重叠/压扁、内部间距防撕裂、冲高跨状态零跳动、Toast 非遮挡与草稿零 IPC，失败自动截屏 |
 | **4. 真实 WebView2 宿主审计** | `PowerManager.UI.exe --dry-run --smoke-test --smoke-audit-script scripts/ui_layout_audit.js` | 普通用户、WebView2 Runtime | 在真实 WinForms 边框、系统 DPI 与 WebView2 渲染下验证资源加载、RPC 往返及默认/草稿/主动睡眠态几何不变量（退出码 `0`） |
 | **5. 文档一致性校验** | `python scripts/verify_doc_traceability.py` | Python 3 | 校验 `docs/requirements.md` 与 `docs/design.md` §七 需求追踪矩阵 100% 双向一致 |
 | **6. 实机端到端与高负载核验** | `python scripts/verify_e2e_runtime.py`、`scripts/verify_power_boundaries.py`、`scripts/verify_wmi_readonly.py`、`pmctl status` | 实机（部分需管理员） | `Agent` `AboveNormal` 优先级与连通性、`Battery-ChargeLimit` 真实拉起与 `state.json` 落盘耗时、S0/S3 与 WMI 边界、三份错误日志零新增 |
@@ -22,17 +22,17 @@
 通过统一分层测试入口一键执行（发布前须跑通 `--tier full`）：
 
 ```powershell
-# 快速层（编译 + 141 项 xUnit + 23/23 文档追踪）
+# 快速层（编译 + 142 项 xUnit + 23/23 文档追踪）
 python scripts/test_all.py --tier fast
 
-# UI 层（fast + 56 项几何不变量与交互矩阵 + 真实 WebView2 宿主布局审计）
+# UI 层（fast + 131 项双主题 UI 几何/稳定度/配色/交互矩阵 + 真实 WebView2 宿主布局审计）
 python scripts/test_all.py --tier ui
 
 # 全量发布层（ui + 实机端到端 verify_e2e_runtime.py；需先运行 scripts/publish.ps1）
 python scripts/test_all.py --tier full
 ```
 
-### 1. 单元与集成测试套件（`tests/PowerManager.Tests/`，当前 141 项）
+### 1. 单元与集成测试套件（`tests/PowerManager.Tests/`，当前 142 项）
 - `PowerModeCalculatorTests.cs`：普通/保持运行超时参数、Windows 电源模式阈值（50%）、保持运行时长范围（`0` 与 `1–24`h）、电量每变 5% 触发判定。
 - `SleepGuardEngineTests.cs`：普通合盖 1 分钟、通勤 32 分钟闲置接管、40 °C 过热与开盖活动跳过、2 分钟休眠兜底与拒绝重试、合盖意外唤醒兜底。
 - `WakeAlarmPlannerTests.cs`：单一 Waitable Timer 最早到期时刻汇总与 `> 30s` 冻结判定。
@@ -47,15 +47,19 @@ python scripts/test_all.py --tier full
 - `AgentOrchestrationTests.cs`：`AgentAlarmScheduler` 冲高达标检测（含 `96%–99%` 非 5% 步进目标）、到期回落判定、15 秒冷却钳位与冻结检测；`WakeSummaryCoordinator` 初始锁屏态暂存与短离开过滤；`AgentController` 干跑模式完整 Named Pipe IPC 生命周期与优雅退出。
 - `BatteryChargeAndCliTests.cs`：`BatteryCharge` 队列 `Boost`/`CancelBoost` 优先级解析与干跑/互斥参数校验；`pmctl` 各子命令（`paths` / `boost` / `boost cancel` / `restore-original` / 非法参数退出码）验证。
 
-### 2. UI 几何不变量与交互矩阵（`scripts/verify_ui_layout.py` + `scripts/ui_layout_audit.js`）
-采用**生产/测试分离**与**单一数据源**设计：
+### 2. UI 几何、稳定度、配色与交互矩阵（`scripts/verify_ui_layout.py` + `scripts/ui_layout_audit.js`）
+采用**生产/测试分离**与**单一数据源**设计（仅检查“零溢出/零重叠”无法防止卡片折叠撕裂出大块空白、冲高跳动、Toast 遮挡或全页同色等问题，因此必须叠加以下正向布局与视觉不变量）：
 - **单一数据源**：状态 JSON 由 `UiFixtureFactory` 经真实 C# `PowerPolicy` + `UiStateFormatter` 序列化产出，通过 CDP 注入的 `window.chrome.webview` JSON-RPC stub 直接驱动 `app.js` 生产链路（不经过 `mock.js`）；视口边界直接解析自 `WindowWidthAnimator.cs`，通过 CDP `Emulation.setDeviceMetricsOverride` 精确设定客户区尺寸。
-- **笛卡尔积矩阵 + 交互状态机（当前 56 项）**：覆盖 6 组视口（最小、默认紧凑、窄高、拉宽自动展开、展开态、最大化）× 8 种状态（`normal`、`run`、`draft`、`boost`、`forced`、`run+forced` 最满组合、`slow`、`offline`）及 8 项交互（展开/收起切换、普通→保持运行草稿/不限时/确认、保持运行→普通草稿零 IPC 取消与确认、保持运行改时长草稿、发起冲高、冲高中内联二次确认取消、常驻离线启动入口）。
-- **硬几何不变量（由 `scripts/ui_layout_audit.js` 统一执行，Edge 矩阵与 WebView2 `--smoke-test` 共用）**：
+- **双主题笛卡尔积矩阵 + 配色断言 + 交互状态机（当前 131 项）**：覆盖 **浅色 + 深色双主题** × 6 组视口（最小、默认紧凑、窄高、拉宽自动展开、展开态、最大化）× 10 种状态（`normal`、`run`、`draft`、`boost`、`boost+slow`、`forced`、`run+forced`、`run+forced+boost` 最满组合、`slow`、`offline`），叠加双主题语义配色角色分离断言及 9 项交互（展开/收起切换、普通→保持运行草稿/不限时/确认、保持运行→普通草稿零 IPC 取消与确认、保持运行改时长草稿、原地发起冲高与非遮挡 Toast、冲高中原地调整参数草稿/放弃/覆盖、冲高中内联二次确认取消、常驻离线启动入口）。
+- **硬不变量（由 `scripts/ui_layout_audit.js` 与 `scripts/verify_ui_layout.py` 统一执行，Edge 矩阵与 WebView2 `--smoke-test` 共用）**：
   - 根容器与所有可见内部容器均无横/纵向溢出，且直接子元素不得越过父容器边界（杜绝 `min-height: 0` 掩盖内部溢出）；
   - 垂直堆叠链、跨区边界（遥测底部与 `hr`/冲高区）及网格/按钮组内兄弟元素严禁边界盒重叠；
-  - 进度条 `.meter`（`>= 5.5px`）、所有可见按钮/滑条/卡片不得被压扁或超出视口，且全高贴底无大黑边；
-  - 任意用例失败自动保存复现 PNG 截图到 `var/ui-audit-failures/`（支持 `--screenshots <dir>` 导出关键状态图供目视复核）。
+  - **全高铺满与内部间距防撕裂（`CARD_BOTTOM_DEAD_SPACE` / `EXCESSIVE_VERTICAL_GAP`）**：`.battery-card` 底部到 `#boost-foot` 死区不得超过 `34px`（确保紧凑、宽屏与最大化全屏均纵向铺满），且 `.battery-top` / `.battery-card` / `#boost-section` 内部相邻块间距不得超过上限（紧凑/最小视口 `<= 44px`，高/最大化视口 `<= 54px`）；
+  - **跨状态纵向稳定度（`BOOST_LAYOUT_SHIFT`）**：`normal` 切换至 `boost` / `boost+slow` 时，`#pct` / `.meter` / `.telemetry-stats` / `.pm-stats` 的 Y 坐标漂移不得超过 `14px`；
+  - **Toast 非遮挡（`TOAST_OCCLUSION`）**：可见 Toast 不得超出视口或与顶栏、卡片、冲高状态文案、操作按钮边界盒相交；
+  - **语义配色分离**：普通 vs 保持运行边框色、日常 `75–80%` vs 冲高区间色、只读电源模式 vs 主按钮色、危险确认按钮 vs 冲高主按钮色、主动睡眠告警 vs 保持运行色均须严格不同；
+  - 进度条 `.meter`（`>= 5.5px`）、所有可见按钮/档位/滑条/卡片不得被压扁或超出视口，且全高贴底无大黑边；
+  - 任意用例失败自动保存复现 PNG 截图到 `var/ui-audit-failures/`；`--screenshots <dir>` 必导出 `normal`、`run`、`draft`、`boost`、`boost+slow`、`run+forced+boost`（含浅/深双主题）关键状态图供目视复核。
 
 ---
 

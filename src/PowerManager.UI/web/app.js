@@ -4,6 +4,7 @@ const pick = { target: null, hold: null, maxh: null };
 const RUN_HOUR_PRESETS = [2, 4, 8, 12, 24, 0];
 const modeDraft = { target: null, hours: null };
 let boostCancelPending = false;
+let boostDraftDirty = false;
 
 /* WebView2 JSON-RPC bridge with standalone browser Mock fallback */
 const hasWebViewHost = !!(window.chrome && window.chrome.webview);
@@ -71,6 +72,7 @@ function chips(el, values, current, fmt, onPick) {
   el.innerHTML = '';
   for (const v of values) {
     const b = document.createElement('button');
+    b.type = 'button';
     b.className = 'chip num' + (v == current ? ' on' : '');
     b.textContent = fmt(v);
     b.onclick = () => onPick(v);
@@ -88,6 +90,23 @@ function formatLeftFromUtc(isoUtc) {
 function formatEndHmAfterHours(hours) {
   const d = new Date(Date.now() + hours * 3600 * 1000);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function activeBoostBaseline() {
+  if (!S || !S.boost || !S.boost.active) return null;
+  return {
+    target: S.boost.target ?? S.boost_prefs.target,
+    hold: S.boost.hold ?? S.boost_prefs.hold,
+    maxh: S.boost.maxh ?? S.boost_prefs.maxh,
+  };
+}
+
+function isBoostPickDifferentFromActive() {
+  const base = activeBoostBaseline();
+  if (!base) return false;
+  return Number(pick.target) !== Number(base.target)
+    || Number(pick.hold) !== Number(base.hold)
+    || Math.abs(Number(pick.maxh) - Number(base.maxh)) > 1e-6;
 }
 
 function renderModeSection() {
@@ -111,9 +130,14 @@ function renderModeSection() {
 
   const runbar = $('runbar');
   runbar.classList.toggle('hidden', !showRunbar);
-  runbar.classList.toggle('draft', draftForNewRun || draftForEdit || draftForNormal);
+  runbar.classList.toggle('draft', draftForNewRun || draftForEdit);
+  runbar.classList.toggle('draft-normal', draftForNormal);
   $('runbar-ctrl').classList.toggle('hidden', draftForNormal);
   $('forced-sleep-bar').classList.toggle('hidden', !S.forced_sleep);
+
+  const confirmBtn = $('b-run-confirm');
+  confirmBtn.classList.toggle('btn-normal', draftForNormal);
+  confirmBtn.classList.toggle('btn-run', !draftForNormal);
 
   if (showRunbar) {
     const isIndefinite = draftHours === 0;
@@ -124,13 +148,13 @@ function renderModeSection() {
         ? '当前保持运行'
         : `当前剩余 ${S.mode.run_until_utc ? formatLeftFromUtc(S.mode.run_until_utc) : S.mode.left} 的保持运行`;
       $('run-left').textContent = `待确认：切回普通模式（将结束${curText}）`;
-      $('b-run-confirm').textContent = '确认切回';
+      confirmBtn.textContent = '确认切回';
       $('run-actions').classList.remove('hidden');
     } else if (draftForNewRun) {
       $('run-left').textContent = isIndefinite
         ? '待确认：保持运行，直到手动改回'
         : `待确认：保持运行 ${draftHours} 小时（预计 ${endPreview} 回到普通）`;
-      $('b-run-confirm').textContent = '确认';
+      confirmBtn.textContent = '确认';
       $('run-actions').classList.remove('hidden');
     } else if (draftForEdit) {
       const curText = activeIndefinite
@@ -139,7 +163,7 @@ function renderModeSection() {
       $('run-left').textContent = isIndefinite
         ? `${curText}（待确认：改为直到手动改回）`
         : `${curText}（待确认：改为 ${draftHours} 小时，约 ${endPreview} 回到普通）`;
-      $('b-run-confirm').textContent = '确认';
+      confirmBtn.textContent = '确认';
       $('run-actions').classList.remove('hidden');
     } else {
       if (activeIndefinite) {
@@ -176,6 +200,67 @@ function renderModeSection() {
   $('rules').innerHTML = R.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
 
+function renderBoostSection() {
+  if (!S) return;
+  const bo = S.boost;
+  const b = S.battery;
+  const active = !!bo.active;
+
+  const section = $('boost-section');
+  section.classList.toggle('active', active);
+
+  $('boost-head-idle').classList.toggle('hidden', active);
+  $('boost-status').classList.toggle('hidden', !active);
+
+  if (active) {
+    $('bo-title').textContent = `目标 ${bo.target}%`;
+    $('bo-deadline').textContent = bo.deadline ? `最迟 ${bo.deadline} 回落` : '';
+    if (bo.held != null) {
+      $('bo-bar').style.width = Math.min(100, 100 * bo.held / Math.max(1, bo.hold)) + '%';
+      $('bo-text').textContent = `已充到，插电保持 ${bo.held}/${bo.hold} 分钟；拔电自动回到 75%–80%`;
+    } else {
+      const pctNum = Math.max(0, b.pct ?? 0);
+      $('bo-bar').style.width = Math.min(100, Math.round(100 * pctNum / Math.max(1, bo.target))) + '%';
+      $('bo-text').textContent = b.ac === false
+        ? `已拔电（${b.pct ?? '–'}%），拔电满 10 分钟将自动回到 75%–80%`
+        : `正在充（${b.pct ?? '–'}%），充到后插电保持 ${bo.hold} 分钟；拔电自动回到 75%–80%`;
+    }
+  } else {
+    boostCancelPending = false;
+    boostDraftDirty = false;
+  }
+
+  const dirty = active && isBoostPickDifferentFromActive();
+  boostDraftDirty = dirty;
+  section.classList.toggle('draft', dirty);
+  $('boost-draft-badge').classList.toggle('hidden', !dirty);
+
+  $('boost-actions-idle').classList.toggle('hidden', active);
+  $('boost-actions-active').classList.toggle('hidden', !active || boostCancelPending);
+  $('boost-cancel-confirm').classList.toggle('hidden', !active || !boostCancelPending);
+
+  const hint = $('boost-foot-hint');
+  hint.classList.toggle('boost-foot-warn', active && boostCancelPending);
+
+  if (!active) {
+    hint.textContent = '拔电出门也会回到 75%–80%';
+  } else if (boostCancelPending) {
+    hint.textContent = '确认结束冲高并立即回到 75%–80%？';
+  } else if (dirty) {
+    hint.textContent = `待确认：覆盖为 ${pick.target}% · 保持 ${pick.hold} 分钟 · 最长 ${pick.maxh} 小时`;
+  } else {
+    hint.textContent = '拖动滑条可调整参数 · 拔电自动回到 75%–80%';
+  }
+
+  $('b-boost-cancel').classList.toggle('hidden', dirty);
+  $('b-boost-discard').classList.toggle('hidden', !dirty);
+  const updateBtn = $('b-boost-update');
+  updateBtn.disabled = !dirty;
+  updateBtn.textContent = dirty ? '确认调整' : '调整冲高';
+
+  renderBoostControls();
+}
+
 function updateLiveCountdowns() {
   if (!S || document.hidden) return;
   if (S.mode.mode === 'run' && S.mode.run_until_utc) {
@@ -184,12 +269,17 @@ function updateLiveCountdowns() {
   if (S.boost.active && S.boost.full_since_utc) {
     const held = Math.max(0, Math.floor((Date.now() - Date.parse(S.boost.full_since_utc)) / 60000));
     $('bo-bar').style.width = Math.min(100, 100 * held / Math.max(1, S.boost.hold)) + '%';
-    $('bo-text').textContent = `已充到，插着电保持 ${held}/${S.boost.hold} 分钟；拔电也会回到 75%–80%`;
+    $('bo-text').textContent = `已充到，插电保持 ${held}/${S.boost.hold} 分钟；拔电自动回到 75%–80%`;
   }
 }
 
 function render(s) {
+  const prevActive = !!(S && S.boost && S.boost.active);
+  const prevTarget = S?.boost?.target;
+  const prevHold = S?.boost?.hold;
+  const prevMaxh = S?.boost?.maxh;
   S = s;
+
   // agent
   $('agent').classList.toggle('off', !s.agent);
   const drySuffix = s.dry_run ? ' (dry-run)' : '';
@@ -214,7 +304,9 @@ function render(s) {
   fill.style.width = (b.pct ?? 0) + '%';
   fill.style.background = (b.pct ?? 0) >= 50 ? 'var(--green)' : (b.pct ?? 0) >= 20 ? 'var(--amber)' : 'var(--red)';
   const band = $('band');
-  band.style.left = lo + '%'; band.style.width = (hi - lo) + '%';
+  band.style.left = lo + '%';
+  band.style.width = (hi - lo) + '%';
+  band.classList.toggle('boosted', !!s.boost.active);
   $('band-label').textContent = `${lo}–${hi}%`;
   $('s-temp').textContent = b.temp != null ? `${b.temp.toFixed(1)} °C` : '–';
   $('s-power').textContent = b.system_w != null ? `${b.system_w} W` : '–';
@@ -228,33 +320,30 @@ function render(s) {
   note.textContent = b.slow ? '充得慢：机器热或功耗高时 EC 会压低充电电流，凉下来自动放开' : (b.last || '');
   note.classList.toggle('warn', !!b.slow);
 
-  // boost
+  // Sync boost controls cleanly without clobbering an active in-progress edit draft
   const bo = s.boost;
-  $('boost-on').classList.toggle('hidden', !bo.active);
-  $('boost-off').classList.toggle('hidden', bo.active);
   if (bo.active) {
-    $('bo-title').textContent = `冲高到 ${bo.target}%`;
-    $('bo-deadline').textContent = bo.deadline ? `最迟 ${bo.deadline} 回落` : '';
-    if (bo.held != null) {
-      $('bo-bar').style.width = Math.min(100, 100 * bo.held / Math.max(1, bo.hold)) + '%';
-      $('bo-text').textContent = `已充到，插着电保持 ${bo.held}/${bo.hold} 分钟；拔电也会回到 75%–80%`;
-    } else {
-      $('bo-bar').style.width = Math.min(100, 100 * Math.max(0, (b.pct ?? 0) - lo) / Math.max(1, bo.target - lo)) + '%';
-      $('bo-text').textContent = `正在充（${b.pct ?? '–'}%），充到后插着电保持 ${bo.hold} 分钟；拔电也会回到 75%–80%`;
+    const activeChanged = !prevActive
+      || bo.target !== prevTarget
+      || bo.hold !== prevHold
+      || bo.maxh !== prevMaxh;
+    if (activeChanged || !boostDraftDirty) {
+      pick.target = bo.target ?? s.boost_prefs.target;
+      pick.hold = bo.hold ?? s.boost_prefs.hold;
+      pick.maxh = bo.maxh ?? s.boost_prefs.maxh;
+      boostDraftDirty = false;
     }
-    renderBoostCancelState();
   } else {
     boostCancelPending = false;
-    pick.target ??= s.boost_prefs.target;
-    pick.hold ??= s.boost_prefs.hold;
-    pick.maxh ??= s.boost_prefs.maxh;
-    renderBoostControls();
+    boostDraftDirty = false;
+    if (prevActive || pick.target == null) {
+      pick.target = s.boost_prefs.target;
+      pick.hold = s.boost_prefs.hold;
+      pick.maxh = s.boost_prefs.maxh;
+    }
   }
-}
 
-function renderBoostCancelState() {
-  $('b-boost-cancel').classList.toggle('hidden', boostCancelPending);
-  $('boost-cancel-confirm').classList.toggle('hidden', !boostCancelPending);
+  renderBoostSection();
 }
 
 const BOOST_FIELDS = [
@@ -263,21 +352,27 @@ const BOOST_FIELDS = [
   { key: 'maxh',   range: 'r-max',    val: 'v-max',    chips: 'b-max',    presets: [2, 4, 8],         fmt: v => `${v} 小时` },
 ];
 
+function onBoostParamEdited(key, value) {
+  pick[key] = value;
+  if (S && S.boost && S.boost.active) {
+    boostCancelPending = false;
+  }
+  renderBoostSection();
+}
+
 function renderBoostControls() {
   for (const f of BOOST_FIELDS) {
     const cur = pick[f.key];
     const r = $(f.range);
-    if (Number(r.value) !== cur) r.value = cur;
-    $(f.val).textContent = f.fmt(cur);
-    chips($(f.chips), f.presets, cur, f.fmt, v => { pick[f.key] = v; renderBoostControls(); });
+    if (cur != null && Number(r.value) !== cur) r.value = cur;
+    $(f.val).textContent = cur != null ? f.fmt(cur) : '–';
+    chips($(f.chips), f.presets, cur, f.fmt, v => onBoostParamEdited(f.key, v));
   }
 }
 
 for (const f of BOOST_FIELDS) {
   $(f.range).addEventListener('input', e => {
-    pick[f.key] = Number(e.target.value);
-    $(f.val).textContent = f.fmt(pick[f.key]);
-    [...$(f.chips).children].forEach((b, i) => b.classList.toggle('on', f.presets[i] === pick[f.key]));
+    onBoostParamEdited(f.key, Number(e.target.value));
   });
 }
 
@@ -430,37 +525,61 @@ $('open-data-dir').onclick = async () => {
     toast(err.message || '无法打开目录');
   }
 };
-$('b-go').onclick = async () => {
-  const btn = $('b-go'); btn.disabled = true; btn.textContent = '正在写入 EC…';
+async function submitBoost(btn, idleLabel, successPrefix) {
+  btn.disabled = true;
+  btn.textContent = '正在写入 EC…';
   try {
     const r = await api.boost(pick.target, pick.hold, pick.maxh);
-    toast(r.ok ? (r.msg || `已开始冲高到 ${pick.target}%`) : (r.msg || '发起冲高失败'));
+    toast(r.ok ? (r.msg || `${successPrefix} ${pick.target}%`) : (r.msg || '冲高设置失败'));
+    if (r.ok) {
+      boostDraftDirty = false;
+      boostCancelPending = false;
+    }
   } catch (err) {
-    toast(err.message || '发起冲高失败');
+    toast(err.message || '冲高设置失败');
   } finally {
-    btn.disabled = false; btn.textContent = '开始冲高';
+    btn.disabled = false;
+    btn.textContent = idleLabel;
   }
   await refresh();
+}
+$('b-go').onclick = () => submitBoost($('b-go'), '开始冲高', '已开始冲高到');
+$('b-boost-update').onclick = () => {
+  if (!isBoostPickDifferentFromActive()) return;
+  return submitBoost($('b-boost-update'), '调整冲高', '已调整冲高到');
+};
+$('b-boost-discard').onclick = () => {
+  const base = activeBoostBaseline();
+  if (base) {
+    pick.target = base.target;
+    pick.hold = base.hold;
+    pick.maxh = base.maxh;
+  }
+  boostDraftDirty = false;
+  renderBoostSection();
 };
 $('b-boost-cancel').onclick = () => {
   boostCancelPending = true;
-  renderBoostCancelState();
+  renderBoostSection();
 };
 $('b-boost-cancel-no').onclick = () => {
   boostCancelPending = false;
-  renderBoostCancelState();
+  renderBoostSection();
 };
 $('b-boost-cancel-yes').onclick = async () => {
   const btn = $('b-boost-cancel-yes'); btn.disabled = true; btn.textContent = '正在回落…';
   try {
     const r = await api.cancel_boost();
     toast(r.ok ? (r.msg || '已结束冲高，回到 75%–80%') : (r.msg || '结束冲高失败'));
-    if (r.ok) boostCancelPending = false;
+    if (r.ok) {
+      boostCancelPending = false;
+      boostDraftDirty = false;
+    }
   } catch (err) {
     toast(err.message || '结束冲高失败');
   } finally {
     btn.disabled = false; btn.textContent = '确认结束';
-    renderBoostCancelState();
+    renderBoostSection();
   }
   await refresh();
 };

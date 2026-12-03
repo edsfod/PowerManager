@@ -419,7 +419,14 @@ public sealed class UiBackendAndFormatterTests : IDisposable
     {
         var scenarios = UiFixtureFactory.BuildAllScenarios(DateTimeOffset.UtcNow);
         Assert.Contains("normal", scenarios.Keys);
+        Assert.Contains("boost+slow", scenarios.Keys);
         Assert.Contains("run+forced", scenarios.Keys);
+        Assert.Contains("run+forced+boost", scenarios.Keys);
+        Assert.True(scenarios["boost"].Boost.Active);
+        Assert.Equal(PowerPolicy.BoostMaxHoursDefault, scenarios["boost"].Boost.MaxHours);
+        Assert.True(scenarios["boost+slow"].Boost.Active);
+        Assert.True(scenarios["boost+slow"].Battery.Slow);
+        Assert.Equal(85, scenarios["boost+slow"].Boost.Target);
         Assert.True(scenarios["slow"].Battery.Slow);
         Assert.Equal("run", scenarios["run+forced"].Mode.Mode);
         Assert.True(scenarios["run+forced"].ForcedSleep);

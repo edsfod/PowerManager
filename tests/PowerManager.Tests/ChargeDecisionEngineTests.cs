@@ -166,4 +166,33 @@ public sealed class ChargeDecisionEngineTests
         Assert.False(noop.Reverted);
         Assert.Equal(ChargeThresholds.Default, noop.Target);
     }
+
+    [Fact]
+    public void Decide_OverwriteActiveBoost_UpdatesTargetHoldAndDeadlineCleanly()
+    {
+        var initialReq = new BoostRequest(TargetStop: 85, HoldMinutes: 60, MaxHours: 4.0);
+        var started = ChargeDecisionEngine.Decide(BoostState.Inactive, acOnline: true, batteryPercent: 79, T0, initialReq).NextBoost;
+
+        // 冲高中途上调目标 85% -> 95%、延长保持与最长时长
+        var raisedReq = new BoostRequest(TargetStop: 95, HoldMinutes: 120, MaxHours: 6.0);
+        var raised = ChargeDecisionEngine.Decide(started, acOnline: true, batteryPercent: 86, T0.AddMinutes(20), raisedReq);
+        Assert.True(raised.Started);
+        Assert.False(raised.Reverted);
+        Assert.Equal(new ChargeThresholds(90, 95), raised.Target);
+        Assert.True(raised.NextBoost.Active);
+        Assert.Equal(120, raised.NextBoost.FullHoldMinutes);
+        Assert.Equal(6.0, raised.NextBoost.MaxTotalHours);
+        Assert.False(raised.NextBoost.ReachedTarget);
+        Assert.Null(raised.NextBoost.FullSinceUtc);
+        Assert.Equal(T0.AddMinutes(20).AddHours(6), raised.NextBoost.DeadlineUtc);
+
+        // 冲高中途下调目标至当前已达标电量（92% -> 目标 90%），立即进入插电保持计时
+        var loweredReq = new BoostRequest(TargetStop: 90, HoldMinutes: 30, MaxHours: 2.0);
+        var lowered = ChargeDecisionEngine.Decide(raised.NextBoost, acOnline: true, batteryPercent: 92, T0.AddMinutes(45), loweredReq);
+        Assert.True(lowered.Started);
+        Assert.Equal(new ChargeThresholds(85, 90), lowered.Target);
+        Assert.True(lowered.NextBoost.ReachedTarget);
+        Assert.Equal(T0.AddMinutes(45), lowered.NextBoost.FullSinceUtc);
+        Assert.Equal(30, lowered.NextBoost.FullHoldMinutes);
+    }
 }

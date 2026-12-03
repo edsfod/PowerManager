@@ -21,11 +21,11 @@
     <div class="mode-layout">
       <div class="mode-left">
         <div class="tiles" role="radiogroup" aria-label="运行模式">
-          <button type="button" class="tile" id="t-normal" role="radio" aria-checked="false">
+          <button type="button" class="tile tile-normal" id="t-normal" role="radio" aria-checked="false">
             <div class="tile-head"><b>普通</b><span class="draft-badge hidden" id="normal-draft-badge">待确认</span></div>
             <span>合盖 1 分钟后睡</span>
           </button>
-          <button type="button" class="tile" id="t-run" role="radio" aria-checked="false">
+          <button type="button" class="tile tile-run" id="t-run" role="radio" aria-checked="false">
             <div class="tile-head"><b>保持运行</b><span class="draft-badge hidden" id="run-draft-badge">待确认</span></div>
             <span>跑实验、通勤：插电不睡，合盖继续跑</span>
           </button>
@@ -61,7 +61,7 @@
     </div>
   </section>
 
-  <section class="card battery-card">
+  <section class="card battery-card" id="battery-card">
     <div class="battery-top">
       <div class="row spread">
         <h2 style="margin:0">电池</h2>
@@ -73,9 +73,9 @@
           <button type="button" class="mini-btn" id="b-refresh-ec" title="按需拉起 EC 任务刷新温度、功耗与阈值读数">刷新读数</button>
         </div>
       </div>
-      <div class="row" style="gap:1.1rem; margin-top:.45rem; align-items:flex-end">
+      <div class="row pct-row">
         <div class="big num" id="pct"></div>
-        <div style="padding-bottom:.25rem">
+        <div class="pct-meta">
           <div class="flow" id="flow"></div>
           <div class="faint" id="hw"></div>
         </div>
@@ -92,53 +92,67 @@
           <div class="stat"><dt>最热传感器</dt><dd class="num" id="s-hot">–</dd></div>
         </dl>
         <dl class="stats pm-stats">
-          <div class="stat pm-stat" id="pm-ac"><dt>插电电源模式</dt><dd id="pm-ac-v">–</dd></div>
-          <div class="stat pm-stat" id="pm-dc"><dt>电池电源模式</dt><dd id="pm-dc-v">–</dd></div>
+          <div class="stat pm-stat" id="pm-ac"><dt><span>插电电源模式</span><span class="pm-active-tag">当前</span></dt><dd id="pm-ac-v">–</dd></div>
+          <div class="stat pm-stat" id="pm-dc"><dt><span>电池电源模式</span><span class="pm-active-tag">当前</span></dt><dd id="pm-dc-v">–</dd></div>
         </dl>
       </div>
       <div class="note" id="note"></div>
     </div>
     <hr>
 
-    <div id="boost-off">
-      <div class="boost-head"><b>临时冲高</b><span class="faint">出门前多充一点，到时自动回到 75%–80%</span></div>
-      <div class="field">
-        <label>充到</label>
-        <div class="ctrl">
-          <div class="slider-row"><input type="range" id="r-target" min="85" max="100" step="1"><span class="slider-val num" id="v-target"></span></div>
-          <span class="chips" id="b-target"></span>
-        </div>
+    <div id="boost-section" class="boost-section">
+      <div class="boost-head" id="boost-head-idle">
+        <b>临时冲高</b>
+        <span class="faint">出门前多充一点，到时自动回到 75%–80%</span>
       </div>
-      <div class="field">
-        <label>充到后插电保持</label>
-        <div class="ctrl">
-          <div class="slider-row"><input type="range" id="r-hold" min="15" max="180" step="5"><span class="slider-val num" id="v-hold"></span></div>
-          <span class="chips" id="b-hold"></span>
-        </div>
-      </div>
-      <div class="field">
-        <label>最长</label>
-        <div class="ctrl">
-          <div class="slider-row"><input type="range" id="r-max" min="1" max="12" step="0.5"><span class="slider-val num" id="v-max"></span></div>
-          <span class="chips" id="b-max"></span>
-        </div>
-      </div>
-      <div class="row spread" style="margin-top:.2rem">
-        <span class="faint">拔电出门也会回到 75%–80%</span>
-        <button class="btn" id="b-go">开始冲高</button>
-      </div>
-    </div>
-    <div id="boost-on" class="boosting hidden">
-      <div class="row spread"><b id="bo-title"></b><span class="faint num" id="bo-deadline"></span></div>
-      <div class="progress"><div id="bo-bar"></div></div>
-      <div class="row spread" style="gap:.6rem; align-items:center">
-        <div class="faint" id="bo-text"></div>
-        <div class="runbar-actions">
-          <button type="button" class="mini-btn" id="b-boost-cancel">结束冲高</button>
-          <span class="runbar-actions hidden" id="boost-cancel-confirm">
-            <button type="button" class="mini-btn" id="b-boost-cancel-no">取消</button>
-            <button type="button" class="btn btn-sm" id="b-boost-cancel-yes">确认结束</button>
+      <div class="boost-status hidden" id="boost-status">
+        <div class="row spread boost-status-top">
+          <span class="boost-status-left">
+            <span class="boost-pill"><span class="boost-dot"></span>冲高中</span>
+            <b id="bo-title"></b>
+            <span class="draft-badge hidden" id="boost-draft-badge">待确认调整</span>
           </span>
+          <span class="faint num" id="bo-deadline"></span>
+        </div>
+        <div class="progress"><div id="bo-bar"></div></div>
+        <div class="boost-sub" id="bo-text"></div>
+      </div>
+      <div class="boost-fields" id="boost-fields">
+        <div class="field">
+          <label for="r-target">充到</label>
+          <div class="ctrl">
+            <div class="slider-row"><input type="range" id="r-target" min="85" max="100" step="1"><span class="slider-val num" id="v-target"></span></div>
+            <span class="chips" id="b-target"></span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="r-hold">充到后插电保持</label>
+          <div class="ctrl">
+            <div class="slider-row"><input type="range" id="r-hold" min="15" max="180" step="5"><span class="slider-val num" id="v-hold"></span></div>
+            <span class="chips" id="b-hold"></span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="r-max">最长</label>
+          <div class="ctrl">
+            <div class="slider-row"><input type="range" id="r-max" min="1" max="12" step="0.5"><span class="slider-val num" id="v-max"></span></div>
+            <span class="chips" id="b-max"></span>
+          </div>
+        </div>
+      </div>
+      <div class="boost-foot" id="boost-foot">
+        <span class="faint" id="boost-foot-hint">拔电出门也会回到 75%–80%</span>
+        <div class="boost-actions" id="boost-actions-idle">
+          <button type="button" class="btn btn-boost" id="b-go">开始冲高</button>
+        </div>
+        <div class="boost-actions hidden" id="boost-actions-active">
+          <button type="button" class="mini-btn danger-ghost" id="b-boost-cancel">结束冲高</button>
+          <button type="button" class="mini-btn hidden" id="b-boost-discard">取消调整</button>
+          <button type="button" class="btn btn-sm btn-boost" id="b-boost-update" disabled title="修改上方参数后即可确认调整">调整冲高</button>
+        </div>
+        <div class="boost-actions hidden" id="boost-cancel-confirm">
+          <button type="button" class="mini-btn" id="b-boost-cancel-no">取消</button>
+          <button type="button" class="btn btn-sm btn-danger" id="b-boost-cancel-yes">确认结束</button>
         </div>
       </div>
     </div>
@@ -148,7 +162,7 @@
     <span class="chips" id="mock-presets"></span>
   </footer>
 </main>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="mock.js"></script>
 <script src="app.js"></script>

@@ -1,4 +1,4 @@
-/* Shared geometry & rendering invariant auditor for PowerManager.UI.
+/* Shared geometry, layout-stability, toast-occlusion & semantic-color auditor for PowerManager.UI.
  * Kept strictly outside src/PowerManager.UI/web/ so production binaries contain zero test code.
  * Injected at test time by both scripts/verify_ui_layout.py (Edge CDP) and PowerManager.UI.exe --smoke-test.
  */
@@ -71,12 +71,19 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
     violations.push(`MAIN_OVERFLOW_X(scroll=${main.scrollWidth} > client=${main.clientWidth})`);
   }
 
-  // 3. Full-height bottom fill
+  // 3. Full-height bottom fill (both outer card AND inner content must reach bottom with no dead empty tail)
   const maxGap = options.maxBottomGap ?? 32;
   if (bottomGap < -1) {
     violations.push(`BATTERY_CLIPPED_BOTTOM(bottom=${Math.round(batRect.bottom)} > vpH=${vpH})`);
   } else if (bottomGap > maxGap) {
     violations.push(`BOTTOM_GAP(${bottomGap}px > ${maxGap}px)`);
+  }
+  const boostFoot = document.getElementById('boost-foot');
+  const cardInnerTailGap = (batRect && isShown(boostFoot))
+    ? Math.round(batRect.bottom - boostFoot.getBoundingClientRect().bottom)
+    : 0;
+  if (cardInnerTailGap > 34) {
+    violations.push(`CARD_BOTTOM_DEAD_SPACE(tail=${cardInnerTailGap}px > 34px)`);
   }
 
   // 4. Container internal overflow & direct-child containment (defeats min-height:0 illusions)
@@ -87,9 +94,11 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
     '#runbar',
     '#forced-sleep-bar',
     '.battery-card',
-    '.battery-card > div:first-child',
-    '#boost-off',
-    '#boost-on'
+    '.battery-top',
+    '#boost-section',
+    '#boost-status',
+    '#boost-fields',
+    '#boost-foot'
   ];
   for (const sel of containerSelectors) {
     const el = document.querySelector(sel);
@@ -116,8 +125,11 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
     }
   }
 
-  // 5. Strict vertical non-overlap across stacked chains
-  function checkVerticalChain(label, elements) {
+  // 5. Strict vertical non-overlap & internal whitespace-tearing guard across stacked chains
+  const maxInternalGap = options.maxInternalGap ?? (vpH >= 860 ? 54 : 44);
+  let maxObservedInternalGap = 0;
+
+  function checkVerticalChain(label, elements, checkGapLimit) {
     const visible = elements.filter(isShown);
     for (let i = 1; i < visible.length; i++) {
       const prev = visible[i - 1];
@@ -129,23 +141,32 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
           `VERTICAL_OVERLAP(${label}: ${tagOf(prev)} bottom=${Math.round(pr.bottom)} > ${tagOf(curr)} top=${Math.round(cr.top)})`
         );
       }
+      if (checkGapLimit) {
+        const gap = cr.top - pr.bottom;
+        if (gap > maxObservedInternalGap) maxObservedInternalGap = gap;
+        if (gap > maxInternalGap) {
+          violations.push(
+            `EXCESSIVE_VERTICAL_GAP(${label}: ${tagOf(prev)}->${tagOf(curr)} gap=${Math.round(gap)}px > ${maxInternalGap}px)`
+          );
+        }
+      }
     }
   }
 
-  if (main) checkVerticalChain('main', Array.from(main.children));
-  if (modeCard) checkVerticalChain('#mode-card', Array.from(modeCard.children));
+  if (main) checkVerticalChain('main', Array.from(main.children), false);
+  if (modeCard) checkVerticalChain('#mode-card', Array.from(modeCard.children), false);
   const runbar = document.getElementById('runbar');
-  if (isShown(runbar)) checkVerticalChain('#runbar', Array.from(runbar.children));
-  if (batteryCard) checkVerticalChain('.battery-card', Array.from(batteryCard.children));
+  if (isShown(runbar)) checkVerticalChain('#runbar', Array.from(runbar.children), false);
+  if (batteryCard) checkVerticalChain('.battery-card', Array.from(batteryCard.children), true);
 
-  const batteryTop = document.querySelector('.battery-card > div:first-child');
+  const batteryTop = document.querySelector('.battery-top');
   if (isShown(batteryTop)) {
     const topKids = Array.from(batteryTop.children).filter(isShown);
-    checkVerticalChain('battery-top', topKids);
+    checkVerticalChain('battery-top', topKids, true);
     const meterGroup = batteryTop.querySelector('.meter-group');
-    if (isShown(meterGroup)) checkVerticalChain('.meter-group', Array.from(meterGroup.children));
+    if (isShown(meterGroup)) checkVerticalChain('.meter-group', Array.from(meterGroup.children), false);
     const statsGroup = batteryTop.querySelector('.stats-group');
-    if (isShown(statsGroup)) checkVerticalChain('.stats-group', Array.from(statsGroup.children));
+    if (isShown(statsGroup)) checkVerticalChain('.stats-group', Array.from(statsGroup.children), false);
     if (topKids.length > 0 && batteryCard) {
       const lastTop = topKids[topKids.length - 1];
       const nextSiblings = Array.from(batteryCard.children).slice(1).filter(isShown);
@@ -161,8 +182,10 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
     }
   }
 
-  const boostOff = document.getElementById('boost-off');
-  if (isShown(boostOff)) checkVerticalChain('#boost-off', Array.from(boostOff.children));
+  const boostSection = document.getElementById('boost-section');
+  if (isShown(boostSection)) checkVerticalChain('#boost-section', Array.from(boostSection.children), true);
+  const boostFields = document.getElementById('boost-fields');
+  if (isShown(boostFields)) checkVerticalChain('#boost-fields', Array.from(boostFields.children), true);
 
   // 6. Pairwise non-overlap inside grids, tiles, chips, and expanded columns
   function checkPairwiseNoOverlap(label, nodeList) {
@@ -236,6 +259,34 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
     }
   }
 
+  // 8. Toast non-occlusion guard: visible toast must never cover header items, cards, status text, or buttons
+  const toastEl = document.getElementById('toast');
+  if (toastEl && toastEl.classList.contains('show') && toastEl.textContent.trim()) {
+    const tr = toastEl.getBoundingClientRect();
+    if (tr.left < -1 || tr.top < -1 || tr.right > vpW + 1 || tr.bottom > vpH + 1) {
+      violations.push(`TOAST_OUT_OF_VIEWPORT([${Math.round(tr.left)},${Math.round(tr.top)},${Math.round(tr.right)},${Math.round(tr.bottom)}])`);
+    }
+    const protectedTargets = document.querySelectorAll('header h1, #agent, .card, #bo-text, #boost-foot button');
+    for (const el of protectedTargets) {
+      if (!isShown(el)) continue;
+      const area = intersectArea(tr, el.getBoundingClientRect());
+      if (area > 4) {
+        violations.push(`TOAST_OCCLUSION(${tagOf(el)} area=${Math.round(area)})`);
+      }
+    }
+  }
+
+  const pctEl = document.getElementById('pct');
+  const telemetryEl = document.querySelector('.telemetry-stats');
+  const pmEl = document.querySelector('.pm-stats');
+  const bandEl = document.getElementById('band');
+  const tNormal = document.getElementById('t-normal');
+  const tRun = document.getElementById('t-run');
+  const pmAc = document.getElementById('pm-ac');
+  const goBtn = document.getElementById('b-go');
+  const dangerBtn = document.getElementById('b-boost-cancel-yes');
+  const forcedBar = document.getElementById('forced-sleep-bar');
+
   const uniqueViolations = Array.from(new Set(violations));
 
   return {
@@ -249,11 +300,28 @@ window.__pmAuditLayout = function pmAuditLayout(opts) {
       mainW: mainRect ? Math.ceil(mainRect.width) : 0,
       batteryBottom: batRect ? Math.round(batRect.bottom) : 0,
       bottomGap,
+      maxInternalGap: Math.round(maxObservedInternalGap),
       meterHeight: meterRect ? Number(meterRect.height.toFixed(1)) : 0,
       meterWidth: meterRect ? Number(meterRect.width.toFixed(1)) : 0,
       toggleVisible: toggle ? getComputedStyle(toggle).display !== 'none' : false,
       rulesExpanded: modeCard ? modeCard.classList.contains('expanded') : false,
-      rootFontPx: Number(parseFloat(getComputedStyle(root).fontSize).toFixed(2))
+      rootFontPx: Number(parseFloat(getComputedStyle(root).fontSize).toFixed(2)),
+      anchors: {
+        pctTop: pctEl ? Math.round(pctEl.getBoundingClientRect().top) : 0,
+        meterTop: meterRect ? Math.round(meterRect.top) : 0,
+        statsTop: telemetryEl ? Math.round(telemetryEl.getBoundingClientRect().top) : 0,
+        pmTop: pmEl ? Math.round(pmEl.getBoundingClientRect().top) : 0,
+        boostSectionTop: boostSection ? Math.round(boostSection.getBoundingClientRect().top) : 0
+      },
+      colors: {
+        normalTileBorder: tNormal ? getComputedStyle(tNormal).borderTopColor : '',
+        runTileBorder: tRun ? getComputedStyle(tRun).borderTopColor : '',
+        bandBorder: bandEl ? getComputedStyle(bandEl).borderTopColor : '',
+        pmAcBorder: pmAc ? getComputedStyle(pmAc).borderTopColor : '',
+        goBtnBg: goBtn ? getComputedStyle(goBtn).backgroundColor : '',
+        dangerBtnBg: dangerBtn ? getComputedStyle(dangerBtn).backgroundColor : '',
+        forcedBarBorder: forcedBar ? getComputedStyle(forcedBar).borderTopColor : ''
+      }
     },
     violations: uniqueViolations
   };

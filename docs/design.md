@@ -124,12 +124,12 @@
 | `PWR-01` | 交流电事件触发 `PowerSetUserConfiguredACPowerMode` 为 `Best Performance` | `agent` | `--status` + 拔插电切换核验 |
 | `PWR-02` | 电池电量变化通知跨过 50% 时调用 `PowerSetUserConfiguredDCPowerMode` | `agent` | 纯函数单测 + 电量阈值核验 |
 | `CHG-01` | `03 10` 写入 `75–80%`，S4U 计划任务于开机/登录/唤醒/插拔电时恢复 | `battery-charge` | 纯函数单测 + [verify_wmi_readonly.py](../scripts/verify_wmi_readonly.py) |
-| `CHG-02` | 冲高写入 `(上限-5)%–上限%`，Waitable Timer 与插拔电触发 4 条件回落 | `battery-charge` / `agent` | 纯函数单测（`decide()`）+ `--status` |
+| `CHG-02` | 冲高写入 `(上限-5)%–上限%`，支持冲高中调整覆盖或提前取消，Waitable Timer 与插拔电触发 4 条件回落 | `battery-charge` / `agent` / `ui` | 纯函数单测（`decide()`）+ UI 交互矩阵 + `--status` |
 | `CHG-03` | 电量每变 5%、插拔电、唤醒及写阈值时追加 `history.log` 与 `ec.log` | `battery-charge` / `agent` | 检查 `history.log` 与 `ec.log` |
 | `NTF-01` | 开盖亮屏延后 15 秒查 `wevtapi`，解锁后通过 .NET 原生 WinRT Toast API 发通知 | `agent` | 合盖 >1 分钟开盖实测 + `agent.log` |
 | `NFR-01` | 常驻阻塞等待 Win32 事件 + 单一 Waitable Timer；EC 任务去定时化 | `agent` / `battery-charge` | 计划任务触发器检查 |
 | `NFR-02` | `ui` 整合模式切换与冲高控制，桌面与开始菜单统一 `PowerManager.lnk` | `ui` / `install.ps1` | 快捷方式与界面操作核验 |
-| `NFR-03` | 前端草稿编辑状态机（`runDraft` / `pick`）显式确认提交，未确认取消或关窗零 IPC | `ui` | 前端交互核验 + [ui-design.md](ui-design.md) |
-| `NFR-04` | 单实例 `Mutex`、DWM 深浅色热同步、首次紧凑单栏与平滑宽度展开动画、横纵双向弹性居中 + `MinimumSize` 零滚动条、`mock.js` 离线预览 | `ui` | [verify_ui_layout.py](../scripts/verify_ui_layout.py) + `--smoke-test` |
+| `NFR-03` | 前端草稿编辑状态机（`modeDraft` / 冲高调整草稿 / 结束冲高内联二次确认）显式确认提交，未确认取消或关窗零 IPC | `ui` | 前端交互矩阵 + [ui-design.md](ui-design.md) |
+| `NFR-04` | 单实例 `Mutex`、DWM 深浅色热同步、角色化语义配色体系、首次紧凑单栏与平滑宽度展开动画、原地冲高防跳动布局 + 顶置不遮挡 Toast、`MinimumSize` 零滚动条、`mock.js` 离线预览 | `ui` | [verify_ui_layout.py](../scripts/verify_ui_layout.py)（深浅双主题 + 稳定度/配色/遮挡不变量）+ `--smoke-test` |
 | `NFR-05` | 计划任务 `<Priority>3</Priority>` + 进程 `AboveNormal`、EC 异步触发（超时强杀）、4 路并发 Named Pipe、消息批处理上限、首次连接超时自动拉起重试 | `agent` / `battery-charge` / `ui` / `install.ps1` | 管道集成测试 + 计划任务配置核验 |
 | `NFR-06` | `Program.cs` 全局未捕获异常兜底、`agent.log` 记 PID/优先级/关机、`agent/error.log` 记慢 IPC 与管道/触发异常、新增 `ui/error.log` | `agent` / `ui` / `Platform` | 单元测试 + 运行时日志核验 |

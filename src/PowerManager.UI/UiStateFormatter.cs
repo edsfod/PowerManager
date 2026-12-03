@@ -121,6 +121,7 @@ internal static partial class UiStateFormatter
             Active: true,
             Target: boost.TargetStop,
             Hold: boost.FullHoldMinutes,
+            MaxHours: boost.MaxTotalHours,
             Held: heldMinutes,
             FullSinceUtc: boost.FullSinceUtc?.ToString("O"),
             Deadline: deadline);
